@@ -1,6 +1,7 @@
 from PIL import Image, ImageChops
 from diskcache import Cache
 from pathlib import Path
+from zhongwen.程式 import 通知執行時間
 import logging
 
 logger = logging.getLogger(Path(__file__).stem)
@@ -177,12 +178,11 @@ def 設定環境():
     from zhongwen.winman import 建立傳送到項目, 增加檔案右鍵選單功能
     from zhongwen.python import 安裝套件
     import sys
-    
     logger.info('設定 pdf 功能')
     cmd =  f'"{sys.executable}" -m zhongwen.pdf --merge_pdfs %* && pause'
     建立傳送到項目('合併為PDF', cmd)
 
-    cmd = f'cmd.exe /c "{sys.executable} -m zhongwen.pdf --arrange %1 || pause"'
+    cmd = f'cmd.exe /c "{sys.executable} -m zhongwen.pdf --arrange --pdf %1 || pause"'
     增加檔案右鍵選單功能('整理頁面', cmd, 'pdf')
 
 
@@ -324,48 +324,690 @@ def 平分(文件路徑, 平分文件數=2, 平分文件大小=None):
 
     logger.info(f'{pdf_path.name} -\\\\-> [{output_part1}, {output_part2}]')
 
-def 取內文(pdf, 圖內文語言='chi_tra'):
+@通知執行時間
+def 取內文(
+    pdf,
+    圖內文語言="chi_tra",
+    輸出目錄=None,
+    dpi=300,
+    起始頁=None,
+    結束頁=None,
+    強制重做=False,
+):
     """
-    提取 pdf 內文字並辨識圖內文字。
+    提取 PDF 內文字，並辨識沒有文字層的頁面。
+
+    功能：
+    1. PDF 有文字層時，直接擷取文字。
+    2. 沒有文字層時，將該頁轉成圖片後 OCR。
+    3. 每完成一頁，立即儲存為 UTF-8 文字檔。
+    4. 再次執行時，自動跳過已完成頁面。
+    5. 顯示目前頁數、完成比例、耗時及預估剩餘時間。
+    6. 失敗頁面記錄錯誤，但不會建立完成頁面檔案。
+    7. 全部完成後，組合成一份完整文字檔。
+
+    參數
+    ----
+    pdf:
+        PDF 檔案路徑。
+
+    圖內文語言:
+        "chi_tra"：
+            一般繁體中文。
+
+        "vertical_japan"：
+            由右至左、同欄由上至下的直排日文。
+
+    輸出目錄:
+        每頁結果的儲存目錄。
+
+        若未指定，預設建立：
+            PDF所在目錄/PDF檔名_OCR
+
+    dpi:
+        PDF 頁面轉圖片的解析度。
+        預設 300 DPI。
+
+    起始頁:
+        從指定頁碼開始，頁碼從 1 開始。
+        None 表示第 1 頁。
+
+    結束頁:
+        處理至指定頁碼，包含該頁。
+        None 表示最後一頁。
+
+    強制重做:
+        False：
+            已存在且非空白的頁面結果會跳過。
+
+        True：
+            所有指定頁面重新處理。
+
+    回傳
+    ----
+    str:
+        已完成頁面組合後的完整文字。
     """
+    from pathlib import Path
+    from time import perf_counter
+    from datetime import timedelta
+    import fitz
+
     from zhongwen.圖 import 取圖內文
     from zhongwen.文 import 清理中文空格
-    from pdf2image import convert_from_path
-    from PIL import Image
-    import pytesseract
-    import fitz
-    import io
-    import os
 
-    pdf_path = str(pdf)
-    if not os.path.exists(pdf_path):
-        raise FileNotFoundError(f"錯誤：找不到 PDF 檔案 '{pdf_path}'")
+    pdf = Path(pdf).expanduser().resolve()
 
-    OCR_LANG = 圖內文語言
+    if not pdf.exists():
+        raise FileNotFoundError(
+            f"錯誤：找不到 PDF 檔案「{pdf}」"
+        )
 
-    doc = fitz.open(pdf_path)
-    results = [f"源檔：{pdf}"]
+    if not pdf.is_file():
+        raise ValueError(
+            f"指定路徑不是檔案：「{pdf}」"
+        )
 
-    for page_num in range(len(doc)):
-        page = doc.load_page(page_num)
-        text = page.get_text().strip()
+    if dpi <= 0:
+        raise ValueError(
+            "dpi 必須大於 0。"
+        )
 
-        if text:
-            results.append(f"第 {page_num+1} 頁（文字擷取）:\n{text}")
+    if 圖內文語言 not in {
+        "chi_tra",
+        "vertical_japan",
+    }:
+        raise ValueError(
+            "圖內文語言目前支援："
+            "'chi_tra' 或 'vertical_japan'。"
+        )
+
+    if 輸出目錄 is None:
+        輸出目錄 = (
+            pdf.parent
+            / f"{pdf.stem}_OCR"
+        )
+    else:
+        輸出目錄 = Path(
+            輸出目錄
+        ).expanduser().resolve()
+
+    頁面目錄 = 輸出目錄 / "pages"
+    錯誤目錄 = 輸出目錄 / "errors"
+
+    頁面目錄.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    錯誤目錄.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    完整輸出檔 = (
+        輸出目錄
+        / f"{pdf.stem}.txt"
+    )
+
+    進度檔 = (
+        輸出目錄
+        / "進度.txt"
+    )
+
+    開始時間 = perf_counter()
+    本次完成頁數 = 0
+    本次失敗頁數 = 0
+    本次跳過頁數 = 0
+
+    def 格式化時間(秒數):
+        if 秒數 is None:
+            return "無法估計"
+
+        try:
+            秒數 = max(
+                0,
+                int(秒數),
+            )
+        except (
+            TypeError,
+            ValueError,
+        ):
+            return "無法估計"
+
+        return str(
+            timedelta(
+                seconds=秒數
+            )
+        )
+
+    def 頁面檔案(頁碼):
+        return (
+            頁面目錄
+            / f"{頁碼:06d}.txt"
+        )
+
+    def 錯誤檔案(頁碼):
+        return (
+            錯誤目錄
+            / f"{頁碼:06d}.error.txt"
+        )
+
+    def 頁面已完成(頁碼):
+        檔案 = 頁面檔案(
+            頁碼
+        )
+
+        if not 檔案.exists():
+            return False
+
+        try:
+            return bool(
+                檔案.read_text(
+                    encoding="utf-8"
+                ).strip()
+            )
+
+        except Exception:
+            return False
+
+    def 原子寫入文字(
+        目標檔案,
+        文字,
+    ):
+        """
+        先寫入暫存檔，再取代正式檔。
+
+        若程式在寫入途中中止，不會留下被視為
+        已完成的半個頁面檔案。
+        """
+        目標檔案 = Path(
+            目標檔案
+        )
+
+        暫存檔 = 目標檔案.with_name(
+            f"{目標檔案.name}.tmp"
+        )
+
+        暫存檔.write_text(
+            str(文字),
+            encoding="utf-8",
+        )
+
+        暫存檔.replace(
+            目標檔案
+        )
+
+    def 更新進度檔(
+        目前頁碼,
+        總頁數,
+        狀態,
+    ):
+        已耗秒數 = (
+            perf_counter()
+            - 開始時間
+        )
+
+        內容 = (
+            f"來源檔案：{pdf}\n"
+            f"輸出目錄：{輸出目錄}\n"
+            f"目前頁碼：{目前頁碼}\n"
+            f"PDF總頁數：{總頁數}\n"
+            f"本次完成：{本次完成頁數}\n"
+            f"本次跳過：{本次跳過頁數}\n"
+            f"本次失敗：{本次失敗頁數}\n"
+            f"目前狀態：{狀態}\n"
+            f"本次耗時：{格式化時間(已耗秒數)}\n"
+        )
+
+        原子寫入文字(
+            進度檔,
+            內容,
+        )
+
+    doc = fitz.open(
+        str(pdf)
+    )
+
+    try:
+        總頁數 = len(
+            doc
+        )
+
+        if 總頁數 == 0:
+            raise ValueError(
+                f"PDF 沒有任何頁面：「{pdf}」"
+            )
+
+        if 起始頁 is None:
+            起始頁 = 1
+
+        if 結束頁 is None:
+            結束頁 = 總頁數
+
+        起始頁 = int(
+            起始頁
+        )
+
+        結束頁 = int(
+            結束頁
+        )
+
+        if 起始頁 < 1:
+            raise ValueError(
+                "起始頁不可小於 1。"
+            )
+
+        if 結束頁 > 總頁數:
+            結束頁 = 總頁數
+
+        if 起始頁 > 結束頁:
+            raise ValueError(
+                "起始頁不可大於結束頁。"
+            )
+
+        待處理頁數 = (
+            結束頁
+            - 起始頁
+            + 1
+        )
+
+        print(
+            f"來源 PDF：{pdf}"
+        )
+
+        print(
+            f"PDF 總頁數：{總頁數}"
+        )
+
+        print(
+            f"本次處理範圍："
+            f"第 {起始頁} 至 {結束頁} 頁，"
+            f"共 {待處理頁數} 頁"
+        )
+
+        print(
+            f"每頁結果目錄：{頁面目錄}"
+        )
+
+        print(
+            f"完整結果檔：{完整輸出檔}"
+        )
+
+        if 圖內文語言 == "vertical_japan":
+            print(
+                "OCR 模式：由右至左直排日文"
+            )
         else:
-            # 將該頁轉為圖片，再進行 OCR
-            images = convert_from_path(pdf_path, first_page=page_num+1, last_page=page_num+1
-                                       ,dpi=300
-                                       # ,poppler_path=r'C:\Program Files\poppler-24.08.0\Library\bin'
-                                       )
-            if images:
-                image = images[0]
-                ocr_text = pytesseract.image_to_string(image, lang=OCR_LANG).strip()
-                results.append(f"第 {page_num+1} 頁（OCR 擷取）:\n{ocr_text}")
-            else:
-                results.append(f"第 {page_num+1} 頁：無法載入圖片")
+            print(
+                "OCR 模式：繁體中文"
+            )
 
-    return 清理中文空格("\n\n".join(results))
+        print(
+            "-" * 70
+        )
+
+        for 頁碼 in range(
+            起始頁,
+            結束頁 + 1,
+        ):
+            範圍內序號 = (
+                頁碼
+                - 起始頁
+                + 1
+            )
+
+            完成比例 = (
+                範圍內序號
+                / 待處理頁數
+                * 100
+            )
+
+            if (
+                not 強制重做
+                and 頁面已完成(
+                    頁碼
+                )
+            ):
+                本次跳過頁數 += 1
+
+                print(
+                    f"[{頁碼}/{總頁數}] "
+                    f"{完成比例:6.2f}% "
+                    "已完成，跳過。"
+                )
+
+                更新進度檔(
+                    頁碼,
+                    總頁數,
+                    "跳過已完成頁面",
+                )
+
+                continue
+
+            單頁開始時間 = perf_counter()
+
+            print(
+                f"[{頁碼}/{總頁數}] "
+                f"{完成比例:6.2f}% "
+                "開始處理……"
+            )
+
+            try:
+                page = doc.load_page(
+                    頁碼 - 1
+                )
+
+                text = page.get_text().strip()
+
+                if text:
+                    擷取方式 = "文字擷取"
+                    頁面文字 = text
+
+                else:
+                    擷取方式 = "PaddleOCR"
+
+                    # 直接使用 PyMuPDF 將單頁轉成圖片，
+                    # 不必再次開啟整份 PDF，也不需要
+                    # pdf2image / Poppler。
+                    縮放比例 = dpi / 72
+
+                    pixmap = page.get_pixmap(
+                        matrix=fitz.Matrix(
+                            縮放比例,
+                            縮放比例,
+                        ),
+                        alpha=False,
+                    )
+
+                    from PIL import Image
+
+                    if pixmap.n == 1:
+                        圖片模式 = "L"
+                    else:
+                        圖片模式 = "RGB"
+
+                    image = Image.frombytes(
+                        圖片模式,
+                        (
+                            pixmap.width,
+                            pixmap.height,
+                        ),
+                        pixmap.samples,
+                    )
+
+                    try:
+                        if (
+                            圖內文語言
+                            == "vertical_japan"
+                        ):
+                            頁面文字 = 取圖內文(
+                                image,
+                                引擎="paddle",
+                                最低信心值=0.0,
+                                保留換行=True,
+                                轉為繁體中文=False,
+                                使用臺灣詞彙=False,
+                                失敗時改用Tesseract=True,
+                                直排日文=True,
+                            )
+
+                        else:
+                            頁面文字 = 取圖內文(
+                                image,
+                                引擎="paddle",
+                                最低信心值=0.0,
+                                保留換行=True,
+                                轉為繁體中文=True,
+                                # 公文或證據原文建議只做
+                                # s2t 字形轉換，不改臺灣詞彙。
+                                使用臺灣詞彙=False,
+                                失敗時改用Tesseract=True,
+                                直排日文=False,
+                            )
+
+                    finally:
+                        image.close()
+
+                頁面文字 = str(
+                    頁面文字
+                ).strip()
+
+                if not 頁面文字:
+                    raise RuntimeError(
+                        "本頁沒有擷取到任何文字。"
+                    )
+
+                頁面結果 = (
+                    f"第 {頁碼} 頁"
+                    f"（{擷取方式}）:\n"
+                    f"{頁面文字}\n"
+                )
+
+                # 每頁完成後立即寫入。
+                原子寫入文字(
+                    頁面檔案(
+                        頁碼
+                    ),
+                    頁面結果,
+                )
+
+                # 若先前曾失敗，成功後刪除舊錯誤紀錄。
+                舊錯誤檔 = 錯誤檔案(
+                    頁碼
+                )
+
+                if 舊錯誤檔.exists():
+                    舊錯誤檔.unlink()
+
+                本次完成頁數 += 1
+
+                單頁秒數 = (
+                    perf_counter()
+                    - 單頁開始時間
+                )
+
+                已耗秒數 = (
+                    perf_counter()
+                    - 開始時間
+                )
+
+                剩餘處理頁數 = (
+                    結束頁
+                    - 頁碼
+                )
+
+                if 本次完成頁數 > 0:
+                    平均每頁秒數 = (
+                        已耗秒數
+                        / 本次完成頁數
+                    )
+
+                    預估剩餘秒數 = (
+                        平均每頁秒數
+                        * 剩餘處理頁數
+                    )
+
+                else:
+                    平均每頁秒數 = None
+                    預估剩餘秒數 = None
+
+                print(
+                    f"[{頁碼}/{總頁數}] "
+                    f"完成，方式：{擷取方式}，"
+                    f"本頁 {單頁秒數:.1f} 秒，"
+                    f"平均 "
+                    f"{平均每頁秒數:.1f} 秒/頁，"
+                    f"預估剩餘 "
+                    f"{格式化時間(預估剩餘秒數)}。"
+                )
+
+                更新進度檔(
+                    頁碼,
+                    總頁數,
+                    "處理成功",
+                )
+
+            except KeyboardInterrupt:
+                更新進度檔(
+                    頁碼,
+                    總頁數,
+                    "使用者中止",
+                )
+
+                print()
+                print(
+                    f"已於第 {頁碼} 頁中止。"
+                )
+
+                print(
+                    "已完成頁面均已儲存，"
+                    "下次執行會從未完成頁面繼續。"
+                )
+
+                raise
+
+            except Exception as e:
+                本次失敗頁數 += 1
+
+                錯誤內容 = (
+                    f"來源檔案：{pdf}\n"
+                    f"失敗頁碼：{頁碼}\n"
+                    f"錯誤類型："
+                    f"{type(e).__name__}\n"
+                    f"錯誤訊息：{e}\n"
+                )
+
+                原子寫入文字(
+                    錯誤檔案(
+                        頁碼
+                    ),
+                    錯誤內容,
+                )
+
+                print(
+                    f"[{頁碼}/{總頁數}] "
+                    f"處理失敗："
+                    f"{type(e).__name__}: {e}"
+                )
+
+                print(
+                    "錯誤已記錄，繼續處理下一頁。"
+                )
+
+                更新進度檔(
+                    頁碼,
+                    總頁數,
+                    "處理失敗",
+                )
+
+        # 重新讀取所有已完成頁面，依頁碼組合。
+        結果清單 = [
+            f"源檔：{pdf}"
+        ]
+
+        未完成頁碼 = []
+
+        for 頁碼 in range(
+            1,
+            總頁數 + 1,
+        ):
+            檔案 = 頁面檔案(
+                頁碼
+            )
+
+            if not 頁面已完成(
+                頁碼
+            ):
+                未完成頁碼.append(
+                    頁碼
+                )
+                continue
+
+            結果清單.append(
+                檔案.read_text(
+                    encoding="utf-8"
+                ).strip()
+            )
+
+        完整文字 = "\n\n".join(
+            結果清單
+        )
+
+        # 日文不應交給「清理中文空格」處理，
+        # 避免改變日文原文的空格或標點。
+        if 圖內文語言 != "vertical_japan":
+            完整文字 = 清理中文空格(
+                完整文字
+            )
+
+        原子寫入文字(
+            完整輸出檔,
+            完整文字,
+        )
+
+        總耗時 = (
+            perf_counter()
+            - 開始時間
+        )
+
+        print(
+            "-" * 70
+        )
+
+        print(
+            f"本次完成：{本次完成頁數} 頁"
+        )
+
+        print(
+            f"本次跳過：{本次跳過頁數} 頁"
+        )
+
+        print(
+            f"本次失敗：{本次失敗頁數} 頁"
+        )
+
+        print(
+            f"本次耗時：{格式化時間(總耗時)}"
+        )
+
+        if 未完成頁碼:
+            print(
+                "尚未完成頁面："
+                + ", ".join(
+                    str(頁碼)
+                    for 頁碼 in 未完成頁碼
+                )
+            )
+
+            print(
+                "再次執行相同命令後，"
+                "程式會自動處理這些未完成頁面。"
+            )
+
+        else:
+            print(
+                "全部頁面均已完成。"
+            )
+
+        print(
+            f"完整結果已儲存：{完整輸出檔}"
+        )
+
+        更新進度檔(
+            結束頁,
+            總頁數,
+            (
+                "全部完成"
+                if not 未完成頁碼
+                else "仍有未完成頁面"
+            ),
+        )
+
+        return 完整文字
+
+    finally:
+        doc.close()
 
 def 剖析頁碼字串(頁碼字串):
     """
@@ -570,11 +1212,24 @@ if __name__ == '__main__':
     parser.add_argument("--setup", help="設定環境", action='store_true')
     parser.add_argument('--merge_pdfs', nargs='+', type=str, help='合併PDF')
     parser.add_argument('--extract_pages', type=str, help='擷取頁面')
-    parser.add_argument('--arrange', type=str, help='整理文件頁面')
+    parser.add_argument('--pdf', type=str, help='取出指定文件文字')
+    parser.add_argument("--arrange", help="整理指定文件頁面", action='store_true')
+    parser.add_argument("--vertical_japan", help="直式日文", action='store_true')
+    parser.add_argument("--translate", help="譯成中文", action='store_true')
     args = parser.parse_args()
     if args.setup:
         設定環境()
     elif pdfs := args.merge_pdfs:
         合併(pdfs)
-    elif pdf := args.arrange:
-        整理頁面(pdf)
+    elif pdf := args.pdf:
+        if args.arrange:
+            整理頁面(pdf)
+        else:
+            if args.vertical_japan:
+                t = 取內文(pdf, 圖內文語言='vertical_japan')
+                if args.translate:
+                    from zhongwen.譯 import 譯
+                    t = 譯(t)
+            else:
+                t = 取內文(pdf)
+            print(t)
