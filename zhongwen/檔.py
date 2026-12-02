@@ -216,10 +216,13 @@ def 抓取(url:str
 
     if 'post' in 抓取方式:
         logging.debug(f'參數：{資料!r}')
-        try:
-            r = requests.post(url, headers=headers, data=參數)
-        except requests.exceptions.SSLError:
-            r = requests.post(url, headers=headers, data=參數, verify=False)
+        # try:
+        #     r = requests.post(url, headers=headers, data=參數)
+        # except requests.exceptions.SSLError:
+        #     r = requests.post(url, headers=headers, data=參數, verify=False)
+
+        連線 = 建立相容連線()
+        r = 連線.post(url, headers=headers, data=參數, timeout=30)
     else:
         try:
             r = requests.get(url, headers=headers)
@@ -339,3 +342,60 @@ def 取文檔位置(訊息):
             except IndexError:
                 continue
     return d
+
+_相容連線 = None
+
+def 建立相容連線():
+    '建立可連線 mopsov 的 requests Session，保留憑證驗證'
+    global _相容連線
+    if _相容連線 is not None:
+        return _相容連線
+
+    import ssl
+    import requests
+    from requests.adapters import HTTPAdapter
+
+    class 舊站TLS轉接器(HTTPAdapter):
+        def init_poolmanager(self, *args, **kwargs):
+            內容 = ssl.create_default_context()
+            內容.set_ciphers('DEFAULT:@SECLEVEL=1')
+            kwargs['ssl_context'] = 內容
+            return super().init_poolmanager(*args, **kwargs)
+
+    連線 = requests.Session()
+    連線.mount('https://mopsov.twse.com.tw', 舊站TLS轉接器())
+    _相容連線 = 連線
+    return 連線
+
+def 限時下載(url, 方式='get', 整體時限=180, 重試次數=3, **kwargs):
+    '以整體時限下載，逾時或中斷則重試；回傳已讀完內容的 Response'
+    import time
+    import logging
+    import requests
+    logger = logging.getLogger('檔')
+    最後錯誤 = None
+    for 次數 in range(重試次數):
+        開始 = time.perf_counter()
+        try:
+            r = getattr(建立相容連線(), 方式)(
+                url, timeout=(10, 30), stream=True, **kwargs)
+            r.raise_for_status()
+            區塊們, 總量, 下次回報 = [], 0, 262144
+            for 區塊 in r.iter_content(65536):
+                區塊們.append(區塊)
+                總量 += len(區塊)
+                經過 = time.perf_counter() - 開始
+                if 總量 >= 下次回報:
+                    logger.info(f'下載中 {總量:,} bytes，{經過:.0f}秒：{url}')
+                    下次回報 += 262144
+                if 經過 > 整體時限:
+                    r.close()
+                    raise TimeoutError(f'下載超過{整體時限}秒：{url}')
+            r._content = b''.join(區塊們)
+            logger.info(f'下載完成 {總量:,} bytes，{time.perf_counter()-開始:.0f}秒')
+            return r
+        except (requests.exceptions.RequestException, TimeoutError) as e:
+            最後錯誤 = e
+            logger.warning(f'第{次數+1}次下載失敗：{e}')
+            time.sleep(2 ** 次數)
+    raise 最後錯誤
