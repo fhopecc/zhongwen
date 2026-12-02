@@ -79,12 +79,17 @@ def 游標模式替換(模式, 替換函式):
         i = m.end()+1
     raise ValueError(f'游標處無此模式，模式:{模式}，游標:{c}，行:{line}')
 
-def 轉文字檔(filepath):
+def 轉文字檔(源檔):
     from pathlib import Path
     import os
-    output_txt = Path(filepath).with_suffix('.txt')
-    cmd = f'pandoc -t plain "{filepath}" -o "{output_txt}"'
-    os.system(cmd)
+    output_txt = Path(源檔).with_suffix('.txt')
+    if output_txt.exists():
+        logger.info(f'{源檔} 已轉錄文字至 {output_txt}')
+        return output_txt
+    text = 轉錄文字(源檔) 
+    output_txt.write_text(text, encoding='utf8') 
+    logger.info(f'{源檔} -> {output_txt}')
+    return output_txt
 
 def 複製文字(檔):
     '複製文字至剪貼簿'
@@ -597,7 +602,7 @@ finally {{
 
 def 轉錄文字(源檔) -> str:
     """
-    將 Microsoft Word .doc 或 .docx 文件轉錄為純文字。
+    將 .doc 或 .docx 文件轉錄為純文字。
 
     .docx：
         直接使用 python-docx 讀取。
@@ -635,7 +640,12 @@ def 轉錄文字(源檔) -> str:
     from docx.table import Table
     from docx.text.paragraph import Paragraph
 
+
     源檔 = Path(源檔).expanduser().resolve()
+    文檔 = 源檔.with_suffix('.txt')
+    if 文檔.exists():
+        logger.info(f'{源檔} 已轉錄文字至 {文檔}')
+        return 文檔.read_text(encoding='utf8')
 
     # --------------------------------------------------------
     # 檢查來源
@@ -798,13 +808,13 @@ if __name__ == '__main__':
     parser.add_argument("--doc2docx", type=str, help="doc 轉 docx 格式。", required=False)
     parser.add_argument("--to_xlsx", type=str, help="ods 或 pdf 轉 xlsx 格式。", required=False)
     parser.add_argument("--md2docx", type=str, help="markdown 轉 docx 格式。", required=False)
-    parser.add_argument("--to_text", type=str, help="轉文字檔", required=False)
     parser.add_argument("--copy_text", type=str, help="複製文字", required=False)
     parser.add_argument("--save_highlight", help="另存醒目文字")
 
-    parser.add_argument("--doc", type=str, help="指定檔案並顯示檔案文字", required=False)
+    parser.add_argument("--doc", type=str, help="指定檔案並顯示檔案文字。", required=False)
     parser.add_argument("--to_docx", help="將指定檔案轉成 docx 格式。", action="store_true")
     parser.add_argument("--to_pdf", help="將指定檔案轉成 pdf 格式。", action="store_true")
+    parser.add_argument("--to_text", help="將指定檔案轉成純文字。", action="store_true")
 
 
     args = parser.parse_args()
@@ -818,8 +828,11 @@ if __name__ == '__main__':
         elif args.to_pdf:
             pdf = doc2pdf(doc)
             logger.info(f'{doc} -> {pdf}')
-        text = 轉錄文字(doc)
-        print(text)
+        elif args.to_text:
+            txt = 轉文字檔(doc)
+        else:
+            text = 轉錄文字(doc)
+            print(text)
     elif docs := args.print:
         列印(docs)
     elif args.setup_template:
@@ -832,8 +845,6 @@ if __name__ == '__main__':
         to_xlsx(args.to_xlsx)
     elif args.md2docx:
         markdown2docx(args.md2docx)
-    elif args.to_text:
-        轉文字檔(args.to_text)
     elif args.copy_text:
         複製文字(args.copy_text)
     elif args.save_highlight:
