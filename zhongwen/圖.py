@@ -23,7 +23,15 @@ _OPENCC = {}
 def 設定環境():
     """建立「截圖辨字」桌面捷徑。"""
     import sys
+    import subprocess
+    import importlib.util
     import winshell
+
+    if importlib.util.find_spec("ndlocr_lite") is None:
+        print("正在安裝 NDLOCR-Lite...")
+        subprocess.run([sys.executable, "-m", "pip", "install", "ndlocr-lite"], check=True)
+    else:
+        print("NDLOCR-Lite 已安裝。")
 
     待識圖目錄.mkdir(parents=True, exist_ok=True)
     程式路徑 = Path(__file__).resolve()
@@ -69,50 +77,36 @@ def 安裝語言資料():
         下載(網址, 儲存目錄=tessdata_dir)
 
 
-def 取圖陣列(圖):
-    """把路徑、PIL Image、bytes 或 ndarray 轉成 OpenCV BGR ndarray。"""
-    import io
+def 取圖(圖):
+    """將圖片載入記憶體，統一回傳獨立的 PIL RGB Image。
 
-    import cv2
-    import numpy as np
+    支援 str、Path、PIL Image、bytes、OpenCV BGR/BGRA ndarray。
+    若傳入 ndarray，預設遵循原 取圖陣列() 的 OpenCV 色彩順序。
+    """
+    from io import BytesIO
     from PIL import Image
+    import numpy as np
 
-    if isinstance(圖, np.ndarray):
-        return 圖
-
-    圖片 = None
-
+    if isinstance(圖, Image.Image):
+        return 圖.convert("RGB")
     if isinstance(圖, (str, Path)):
-        圖檔 = Path(圖)
-        if not 圖檔.exists():
-            raise FileNotFoundError(f"圖片檔案不存在：{圖檔}")
-        try:
-            圖片 = Image.open(圖檔).convert("RGB")
-        except Exception as e:
-            raise ValueError(
-                f"無法讀取圖片檔案「{圖檔}」，請檢查檔案是否損壞或格式是否受支援。錯誤：{e}"
-            ) from e
-
-    elif isinstance(圖, Image.Image):
-        圖片 = 圖.convert("RGB")
-
-    elif isinstance(圖, bytes):
-        try:
-            圖片 = Image.open(io.BytesIO(圖)).convert("RGB")
-        except Exception as e:
-            raise ValueError(
-                f"無法從二進位資料讀取圖片，請檢查資料是否為有效圖片格式。錯誤：{e}"
-            ) from e
-
-    else:
-        raise ValueError(
-            "不支援的圖片輸入類型。請提供檔案路徑、PIL.Image、bytes 或 NumPy ndarray。"
-        )
-
-    圖陣列 = np.array(圖片)
-    if 圖陣列.ndim == 3 and 圖陣列.shape[2] == 3:
-        圖陣列 = cv2.cvtColor(圖陣列, cv2.COLOR_RGB2BGR)
-    return 圖陣列
+        路徑 = Path(圖)
+        if not 路徑.is_file():
+            raise FileNotFoundError(f"圖片檔案不存在：{路徑}")
+        with Image.open(路徑) as im:
+            return im.convert("RGB")
+    if isinstance(圖, bytes):
+        with Image.open(BytesIO(圖)) as im:
+            return im.convert("RGB")
+    if isinstance(圖, np.ndarray):
+        import cv2
+        if 圖.ndim == 2:
+            return Image.fromarray(圖).convert("RGB")
+        if 圖.ndim == 3 and 圖.shape[2] == 3:
+            return Image.fromarray(cv2.cvtColor(圖, cv2.COLOR_BGR2RGB))
+        if 圖.ndim == 3 and 圖.shape[2] == 4:
+            return Image.fromarray(cv2.cvtColor(圖, cv2.COLOR_BGRA2RGB))
+    raise TypeError("圖必須是圖片路徑、PIL Image、bytes 或 OpenCV ndarray。")
 
 
 def load_paddle_ocr():
@@ -358,7 +352,10 @@ def paddleocr(
         raise ValueError("最低信心值必須介於 0.0 與 1.0 之間。")
 
     ocr = load_paddle_ocr()
-    結果 = ocr.predict(取圖陣列(圖))
+    import cv2
+    import numpy as np
+    圖陣列 = cv2.cvtColor(np.asarray(取圖(圖)), cv2.COLOR_RGB2BGR)
+    結果 = ocr.predict(圖陣列)
     全部區塊 = []
 
     for 頁結果 in 結果:
@@ -404,37 +401,50 @@ def paddleocr(
     return 文字
 
 
+def ndlocr(圖, 保留換行=True):
+    """使用 NDLOCR-Lite 辨識日文書籍；輸出保留原始日文字形。
+
+    初次執行需預先下載模型；離線時須已具備模型快取。
+    """
+    import subprocess
+    import sys
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="ndlocr_") as 暫存:
+        目錄 = Path(暫存)
+        圖檔 = 目錄 / "input.png"
+        輸出 = 目錄 / "result"
+        輸出.mkdir()
+        取圖(圖).save(圖檔)
+        命令 = [sys.executable, "-m", "ndlocr_lite", "--sourceimg", str(圖檔), "--output", str(輸出)]
+        # 官方套件提供 ndlocr-lite 命令列；Windows 下可使用 Scripts 中的 exe。
+        import shutil
+        執行檔 = shutil.which("ndlocr-lite")
+        if 執行檔:
+            命令 = [執行檔, "--sourceimg", str(圖檔), "--output", str(輸出)]
+        else:
+            raise RuntimeError("找不到 ndlocr-lite。請先執行：py -m pip install ndlocr-lite，並確認 Scripts 已加入 PATH。")
+        結果 = subprocess.run(命令, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
+        if 結果.returncode:
+            raise RuntimeError(f"NDLOCR-Lite 執行失敗：{結果.stderr or 結果.stdout}")
+        文字檔 = sorted(輸出.rglob("*.txt"))
+        if not 文字檔:
+            raise RuntimeError("NDLOCR-Lite 未產生 TXT 結果；請檢查輸出格式及安裝版本。")
+        文字 = "\n".join(檔.read_text(encoding="utf-8-sig") for 檔 in 文字檔).strip()
+        return 文字 if 保留換行 else "".join(文字.splitlines())
+
+
 def tesseract(
     圖,
+    語言="繁中",
     保留換行=True,
     轉為繁體中文=True,
     使用臺灣詞彙=True,
     直排日文=False,
 ):
     """使用 Tesseract；日文直排模式使用 jpn_vert 與 PSM 5。"""
-    import io
-
-    import numpy as np
     import pytesseract
-    from PIL import Image
-
-    if isinstance(圖, (str, Path)):
-        image = Image.open(圖)
-    elif isinstance(圖, bytes):
-        image = Image.open(io.BytesIO(圖))
-    elif isinstance(圖, Image.Image):
-        image = 圖
-    elif isinstance(圖, np.ndarray):
-        import cv2
-
-        圖陣列 = 圖
-        if 圖陣列.ndim == 3:
-            圖陣列 = cv2.cvtColor(圖陣列, cv2.COLOR_BGR2RGB)
-        image = Image.fromarray(圖陣列)
-    else:
-        raise ValueError(
-            "不支援的圖片輸入類型。請提供檔案路徑、PIL.Image、bytes 或 ndarray。"
-        )
+    image = 取圖(圖)
 
     if 直排日文:
         文字 = pytesseract.image_to_string(
@@ -443,7 +453,7 @@ def tesseract(
             config="--psm 5",
         )
     else:
-        文字 = pytesseract.image_to_string(image, lang="chi_tra")
+        文字 = pytesseract.image_to_string(image, lang={"繁中":"chi_tra", "簡中":"chi_sim", "日文":"jpn"}.get(語言, "chi_tra"))
 
     if 保留換行:
         行清單 = [行.strip() for 行 in 文字.splitlines() if 行.strip()]
@@ -456,9 +466,10 @@ def tesseract(
     return 文字
 
 @通知執行時間
-def 取圖內文(
+def 取文(
     圖,
-    引擎="paddle",
+    語言="繁中",
+    引擎="auto",
     最低信心值=0.0,
     保留換行=True,
     轉為繁體中文=True,
@@ -466,8 +477,25 @@ def 取圖內文(
     失敗時改用Tesseract=True,
     直排日文=False,
 ):
-    """取得圖片文字；PaddleOCR 失敗時可改用 Tesseract。"""
+    """
+    一、取圖內文。
+    二、語言選項包含：繁中、簡中、日文、直式日文。
+    """
+    語言 = {"chi_tra":"繁中", "chi_sim":"簡中", "jpn":"日文", "vertical_japan":"直式日文"}.get(語言, 語言)
+    if 語言 not in {"繁中", "簡中", "日文", "直式日文"}:
+        raise ValueError(f"不支援的 OCR 語言：{語言}")
+    直排日文 = 直排日文 or 語言 == "直式日文"
+    if 語言 != "繁中":
+        轉為繁體中文 = False
+    # 尊重使用者指定的引擎；日文預設由 auto 選擇。
+    if 引擎 == "auto":
+        引擎 = "ndlocr" if 直排日文 else "tesseract" if 語言 == "日文" else "paddle"
     引擎 = 引擎.lower().strip()
+
+    if 引擎 in {"ndlocr", "ndlocr-lite"}:
+        if 語言 not in {"日文", "直式日文"} and not 直排日文:
+            raise ValueError("NDLOCR-Lite 僅用於日文辨識。")
+        return ndlocr(圖, 保留換行=保留換行)
 
     if 引擎 in {"paddle", "paddleocr"}:
         try:
@@ -486,6 +514,7 @@ def 取圖內文(
             print("改用 Tesseract 辨識。")
             return tesseract(
                 圖,
+                語言=語言,
                 保留換行=保留換行,
                 轉為繁體中文=轉為繁體中文,
                 使用臺灣詞彙=使用臺灣詞彙,
@@ -495,13 +524,14 @@ def 取圖內文(
     if 引擎 == "tesseract":
         return tesseract(
             圖,
+            語言=語言,
             保留換行=保留換行,
             轉為繁體中文=轉為繁體中文,
             使用臺灣詞彙=使用臺灣詞彙,
             直排日文=直排日文,
         )
 
-    raise ValueError(f"不支援的 OCR 引擎：{引擎}。可用引擎為 paddle 或 tesseract。")
+    raise ValueError(f"不支援的 OCR 引擎：{引擎}。可用引擎為 auto、ndlocr、paddle 或 tesseract。")
 
 
 def 截圖辨字(
@@ -511,6 +541,7 @@ def 截圖辨字(
     轉為繁體中文=True,
     使用臺灣詞彙=True,
     直排日文=False,
+    語言="繁中",
 ):
     """監聽 Windows 剪貼簿截圖，OCR 後把文字複製回剪貼簿。"""
     import ctypes
@@ -557,8 +588,9 @@ def 截圖辨字(
             圖片.save(圖檔, "PNG")
             print(f"辨識圖片：{圖檔}")
 
-            文字 = 取圖內文(
+            文字 = 取文(
                 圖檔,
+                語言="直式日文" if 直排日文 else 語言,
                 引擎=引擎,
                 最低信心值=最低信心值,
                 保留換行=保留換行,
@@ -594,28 +626,29 @@ def 截圖辨字(
             class_atom = wc.lpszClassName
 
         hwnd = win32gui.CreateWindow(
-            class_atom,
-            "監聽截圖",
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            wc.hInstance,
-            None,
+            class_atom,       # lpClassName
+            "監聽截圖",        # lpWindowName
+            0,                # dwStyle
+            0,                # x
+            0,                # y
+            0,                # nWidth
+            0,                # nHeight
+            0,                # hWndParent
+            0,                # hMenu
+            wc.hInstance,     # hInstance
+            None,             # lpParam
         )
         ctypes.windll.user32.AddClipboardFormatListener(hwnd)
         win32gui.PumpMessages()
 
-    if 引擎.lower() in {"paddle", "paddleocr"}:
+    if 引擎.lower() in {"paddle", "paddleocr"} or (引擎.lower() == "auto" and 語言 in {"繁中", "簡中"} and not 直排日文):
         try:
             load_paddle_ocr()
         except Exception as e:
             print(f"PaddleOCR 載入失敗：{e}")
             print("後續辨識將嘗試使用 Tesseract。")
 
-    if 轉為繁體中文 and not 直排日文:
+    if 轉為繁體中文 and 語言 == "繁中" and not 直排日文:
         try:
             load_opencc(使用臺灣詞彙)
             print("已啟用 OpenCC 繁體中文轉換。")
@@ -669,6 +702,93 @@ def 取圖內表(圖檔, 服務金鑰=None):
     return response.text
 
 
+
+# 視覺模型按需載入，避免一般 OCR 啟動時佔用額外記憶體。
+from functools import lru_cache
+
+
+@lru_cache(maxsize=1)
+def _load_florence():
+    """載入 Florence-2-base-ft 物件偵測模型；第一次需下載模型。"""
+    import torch
+    from transformers import AutoProcessor, Florence2ForConditionalGeneration
+
+    # model_id = "microsoft/Florence-2-base-ft"
+    model_id = "florence-community/Florence-2-base-ft"
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    dtype = torch.float16 if device == "cuda" else torch.float32
+    processor = AutoProcessor.from_pretrained(model_id)
+    model = Florence2ForConditionalGeneration.from_pretrained(
+        model_id, torch_dtype=dtype
+    ).to(device).eval()
+    return processor, model, device, dtype
+
+
+def 取物(圖):
+    """使用 Florence-2 偵測物品；回傳物品框、相對位置及各類偵測數量。"""
+    from collections import Counter
+    import torch
+
+    image = 取圖(圖)
+    processor, model, device, dtype = _load_florence()
+    task = "<OD>"
+    inputs = processor(text=task, images=image, return_tensors="pt")
+    inputs = {
+        key: value.to(device=device, dtype=dtype) if value.is_floating_point()
+        else value.to(device)
+        for key, value in inputs.items()
+    }
+    with torch.inference_mode():
+        generated = model.generate(**inputs, max_new_tokens=1024, num_beams=3)
+    output = processor.batch_decode(generated, skip_special_tokens=False)[0]
+    parsed = processor.post_process_generation(output, task=task, image_size=image.size)
+    detected = parsed.get(task, {})
+    width, height = image.size
+    objects = []
+    for label, box in zip(detected.get("labels", []), detected.get("bboxes", [])):
+        x1, y1, x2, y2 = [float(v) for v in box]
+        cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+        horizontal = "左" if cx < width / 3 else "右" if cx > width * 2 / 3 else "中"
+        vertical = "上" if cy < height / 3 else "下" if cy > height * 2 / 3 else "中"
+        position = "中央" if horizontal == vertical == "中" else (
+            vertical + "方" if horizontal == "中" else
+            horizontal + "側" if vertical == "中" else horizontal + vertical
+        )
+        objects.append({"名稱": str(label), "位置": [x1, y1, x2, y2], "相對位置": position})
+    return {
+        "圖片尺寸": [width, height],
+        "物品": objects,
+        "數量": dict(Counter(item["名稱"] for item in objects)),
+    }
+
+
+def 取事(圖, 模型="gemma3:4b"):
+    """以 Ollama 視覺模型產生臺灣繁體中文客觀場景描述。"""
+    from io import BytesIO
+    import ollama
+
+    image = 取圖(圖)
+    buffer = BytesIO()
+    image.save(buffer, format="PNG")
+    response = ollama.chat(
+        model=模型,
+        messages=[{
+            "role": "user",
+            "content": (
+                "請用臺灣繁體中文客觀描述圖片：主要場景、可見物品、人物活動、"
+                "物品相對位置，以及肉眼可見的破損或異常。"
+                "不可猜測地點、日期、人物身分或圖片外的資訊；"
+                "不可單憑圖片認定工程不合格。無法確定時請明確說明。"
+            ),
+            "images": [buffer.getvalue()],
+        }],
+        options={"temperature": 0.1},
+    )
+    message = response["message"] if isinstance(response, dict) else response.message
+    text = message["content"] if isinstance(message, dict) else message.content
+    return (text or "").strip()
+
+
 def main():
     """命令列進入點。"""
     import argparse
@@ -683,9 +803,9 @@ def main():
     parser.add_argument("--OCR", action="store_true", help="啟動截圖辨字")
     parser.add_argument(
         "--engine",
-        choices=["paddle", "tesseract"],
-        default="paddle",
-        help="OCR 引擎，預設為 paddle",
+        choices=["auto", "ndlocr", "paddle", "tesseract"],
+        default="auto",
+        help="OCR 引擎；auto 對直式日文使用 NDLOCR-Lite，其餘依語言選擇",
     )
     parser.add_argument(
         "--min_score",
@@ -709,6 +829,9 @@ def main():
         help="只進行簡體轉繁體，不轉換臺灣慣用詞彙",
     )
     parser.add_argument("--image", help="直接辨識指定圖片")
+    parser.add_argument("--task", choices=["取物", "取事", "取文"], default="取文", help="圖片任務，預設沿用原 OCR")
+    parser.add_argument("--language", choices=["繁中", "簡中", "日文", "直式日文"], default="繁中")
+    parser.add_argument("--vision_model", default="gemma3:4b", help="辨事使用的 Ollama 模型")
     parser.add_argument(
         "--vertical_japanese",
         action="store_true",
@@ -728,16 +851,18 @@ def main():
     elif args.install_lang:
         安裝語言資料()
     elif args.image:
-        文字 = 取圖內文(
-            args.image,
-            引擎=args.engine,
-            最低信心值=args.min_score,
-            保留換行=args.keep_newline,
-            轉為繁體中文=轉繁體,
-            使用臺灣詞彙=使用臺灣詞彙,
-            直排日文=args.vertical_japanese,
-        )
-        print(文字)
+        if args.task == "取物":
+            import json
+            print(json.dumps(取物(args.image), ensure_ascii=False, indent=2))
+        elif args.task == "取事":
+            print(取事(args.image, 模型=args.vision_model))
+        else:
+            print(取文(
+                args.image, 語言="直式日文" if args.vertical_japanese else args.language,
+                引擎=args.engine, 最低信心值=args.min_score,
+                保留換行=args.keep_newline, 轉為繁體中文=轉繁體,
+                使用臺灣詞彙=使用臺灣詞彙,
+            ))
     elif args.OCR:
         截圖辨字(
             引擎=args.engine,
@@ -745,7 +870,8 @@ def main():
             保留換行=args.keep_newline,
             轉為繁體中文=轉繁體,
             使用臺灣詞彙=使用臺灣詞彙,
-            直排日文=args.vertical_japanese,
+            直排日文=args.vertical_japanese or args.language == "直式日文",
+            語言=args.language,
         )
     else:
         parser.print_help()

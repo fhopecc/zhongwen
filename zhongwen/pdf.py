@@ -393,7 +393,7 @@ def 取內文(
     from datetime import timedelta
     import fitz
 
-    from zhongwen.圖 import 取圖內文
+    from zhongwen.圖 import 取文
     from zhongwen.文 import 清理中文空格
 
     pdf = Path(pdf).expanduser().resolve()
@@ -741,19 +741,13 @@ def 取內文(
                             圖內文語言
                             == "vertical_japan"
                         ):
-                            頁面文字 = 取圖內文(
+                            頁面文字 = 取文(
                                 image,
-                                引擎="paddle",
-                                最低信心值=0.0,
-                                保留換行=True,
-                                轉為繁體中文=False,
-                                使用臺灣詞彙=False,
-                                失敗時改用Tesseract=True,
-                                直排日文=True,
+                                語言="直式日文"
                             )
 
                         else:
-                            頁面文字 = 取圖內文(
+                            頁面文字 = 取文(
                                 image,
                                 引擎="paddle",
                                 最低信心值=0.0,
