@@ -71,11 +71,22 @@ D = np.array([(x, 2*x) for x in range(1, 101)])
 # 3 6
 # w_(t+1) = w_t - n*d(L(w_t))
 
-# Δ(L(w(t))) = Δ( mean( (yhat - y)^2 ) )
-
-# Δ(L(W)) = ρ.L/ρ.W = ρ.L/ρ.Yhat * ρ.Yhat/ρ.W 連鎖律
-# ρ.L/ρ.Yhat = ρ.( mean(yhat-y)^2 )/ρ.yhat = mean( 2(yhat-y) )
+# yhat = wx
+#    l = (yhat-y)^2
+# ΔLW  = Δ( mean( (yhat - y)^2 ) )
+#      = Δ( mean( (  wx - y)^2 ) )
+# ρ.l/ρ.yhat = ρ.l/ρ.yhat * ρ.yhat/ρ.w，連鎖律
+# ρ.l/ρ.yhat = ρ.((yhat-y)^2)/ρ.yhat = 2(yhat-y) 
 # ρ.yhat/ρ.w = ρ.wx/ρ.w = x
+# ρ.l/ρ.w = 2(yhat-y)x
+# L = mean(l)
+# ρ.L/ρ.w =  mean(ρ.l/ρ.w)   = mean[2(yhat-y)x]
+#         =2*mean[(yhat-y)x] 
+#         = 2/n * sum[(yhat-y)x]
+#         = 2/n * X_t * R
+#         = 2/n * X_t * (WX)
+# ΔLW = 2/n * sum[(wx-y)x]
+# ρ.L/ρ.Yhat = ρ.( mean(yhat-y)^2 )/ρ.yhat = mean( 2(yhat-y) )
 # Δ(L(w)) = mean( 2(wx-y) )w = mean( 2*R )*X
 # r = wx-y
 X, Y = D[:, 0], D[:, 1]
@@ -84,7 +95,7 @@ W = np.array([0])
 trace = [(0, W)]
 for i in range(1, 1000):
     R = X*W - Y
-    ΔLW = np.mean( 2*R*X )
+    ΔLW = 2*np.mean( X.T*R )
     if abs(ΔLW) < 0.01: break
     W = W - η*ΔLW
     trace.append((i, W))
