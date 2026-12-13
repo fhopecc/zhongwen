@@ -3,11 +3,13 @@
 # f(x) = 2x
 # 上式陳述問 f 有關 x ，f 答 2x。
 # 標記資料係將每個問題標記答案之一組資料，
-# 以下係 f 在 x 為 1 至 100 之標記資料 D：
+# 以下簡稱題庫。
+# f 在 x 為 1 至 100 之題庫 D 臚列如次：
 # [(1, 2), (2, 4),…,(100, 200)] 
 # 可以下程式碼產出：
+import numpy as np
 
-D = [(x, 2*x) for x in range(1, 101)]
+D = np.array([(x, 2*x) for x in range(1, 101)])
 
 # m(w) = wx
 # 上式 m 稱為模型，w 稱為參數，
@@ -16,22 +18,23 @@ D = [(x, 2*x) for x in range(1, 101)]
 # 舉如：
 # 給定 m 參數 2 可得 m(2) = 2x 即 f。
 
-# S(m, T) = w
-# 監督式學習係運用一組標記資料訓練，
-# 找出產出該組資料之實際函數 f，
-# 即找出指定模型 m 參數 2。
-# 舉如：以上述標記資料 D 傳入學習函數 S 可得 2，
+# S[D](m) = w
+# 監督式學習係運用一組資料 D 訓練，
+# 即找出模型 m 之參數 w，
+# 使得 wx = 2x
+# 即找出產出該組資料之實際函數 f(x) = 2x，
+# 舉如：以上述題庫 D 傳入學習函數 S 可得 2，
 # 即知實際資料產製函數為 f(x) = 2x。
 
-# 損失函數係評價函數答題正確程度，數值越低越佳，
-# 其形式如次：L(f, T)
-# f 係函數，T 係訓練問答集。
+# L(f, D)
+# 損失函數 L 係評價函數 f 回答題庫 D 錯誤程度稱為損失，
 
+# MSE(f, D) = mean( (f(x)-y)^2 ) )
+# 均方差係函數 f 對題庫 D 答題與答案差異平方之平均，
+# 如答題與答案一致則為零。
 
 # 擬合係目標函數回答驗證問題之正確率，
 # 欠擬合係目標函數回答驗證問題正確率低。
-
-
 
 # 泛化係目標函數回答未見過之訓練問題之正確率，
 # 過擬合係目標函數回答驗證問題正確率高，但測試問題正確率低。
@@ -55,9 +58,8 @@ D = [(x, 2*x) for x in range(1, 101)]
 # 故往反向走及減少1個單位隨之減少的損失，
 # 即能走到谷底。
 
-# w_t+1 = w_t - eta*D(L(w_t))
 
-# 輸入標記資料及損失函數
+# 輸入題庫及損失函數
 # L(a) = sum( (f(x)-y)^2 )/2n
 #      = sum( (ax -y)^2 ) /2n
 # D((ax-y)^2, a) = 2(ax-y)x
@@ -69,20 +71,32 @@ D = [(x, 2*x) for x in range(1, 101)]
 # 3 6
 # w_(t+1) = w_t - n*d(L(w_t))
 
-n = len(T)
-eta = 0.0001
-a = 0
-rs = [(0, a)]
+# Δ(L(w(t))) = Δ( mean( (yhat - y)^2 ) )
+
+# Δ(L(W)) = ρ.L/ρ.W = ρ.L/ρ.Yhat * ρ.Yhat/ρ.W 連鎖律
+# ρ.L/ρ.Yhat = ρ.( mean(yhat-y)^2 )/ρ.yhat = mean( 2(yhat-y) )
+# ρ.yhat/ρ.w = ρ.wx/ρ.w = x
+# Δ(L(w)) = mean( 2(wx-y) )w = mean( 2*R )*X
+# r = wx-y
+X, Y = D[:, 0], D[:, 1]
+η = 0.0001
+W = np.array([0])
+trace = [(0, W)]
 for i in range(1, 1000):
-    DL_a = sum((a*x-y)*x for x, y in T)/n
-    a = a - eta*DL_a
-    rs.append((i, a))
+    R = X*W - Y
+    ΔLW = np.mean( 2*R*X )
+    if abs(ΔLW) < 0.01: break
+    W = W - η*ΔLW
+    trace.append((i, W))
+
 from tabulate import tabulate
-print(tabulate(rs, headers=['epoch', 'a']))
+print(tabulate(trace, headers=['epoch', 'W']))
+
 # 乙狀函數
 # sigmoid(x) = 1 / 1+e(-x)
 # R -> 0..1
 # 乙狀函數係函數形狀類似「乙」，
 # 會把實數輸入轉成 0 至 1 概率範圍的函數。
 
-
+# L(D, f) = sum( f(d) )f(x)
+# 邏輯回
