@@ -327,7 +327,7 @@ def 平分(文件路徑, 平分文件數=2, 平分文件大小=None):
 @通知執行時間
 def 取內文(
     pdf,
-    圖內文語言="chi_tra",
+    圖內文語言="繁中",
     輸出目錄=None,
     dpi=300,
     起始頁=None,
@@ -351,12 +351,7 @@ def 取內文(
     pdf:
         PDF 檔案路徑。
 
-    圖內文語言:
-        "chi_tra"：
-            一般繁體中文。
-
-        "vertical_japan"：
-            由右至左、同欄由上至下的直排日文。
+    圖內文語言:繁中、簡中、直式日文
 
     輸出目錄:
         每頁結果的儲存目錄。
@@ -411,15 +406,6 @@ def 取內文(
     if dpi <= 0:
         raise ValueError(
             "dpi 必須大於 0。"
-        )
-
-    if 圖內文語言 not in {
-        "chi_tra",
-        "vertical_japan",
-    }:
-        raise ValueError(
-            "圖內文語言目前支援："
-            "'chi_tra' 或 'vertical_japan'。"
         )
 
     if 輸出目錄 is None:
@@ -634,14 +620,7 @@ def 取內文(
             f"完整結果檔：{完整輸出檔}"
         )
 
-        if 圖內文語言 == "vertical_japan":
-            print(
-                "OCR 模式：由右至左直排日文"
-            )
-        else:
-            print(
-                "OCR 模式：繁體中文"
-            )
+        print(f"圖內文語言：{圖內文語言}")
 
         print(
             "-" * 70
@@ -705,7 +684,7 @@ def 取內文(
                     頁面文字 = text
 
                 else:
-                    擷取方式 = "PaddleOCR"
+                    擷取方式 = "光學字元辨識"
 
                     # 直接使用 PyMuPDF 將單頁轉成圖片，
                     # 不必再次開啟整份 PDF，也不需要
@@ -739,7 +718,7 @@ def 取內文(
                     try:
                         if (
                             圖內文語言
-                            == "vertical_japan"
+                            == "直式日文"
                         ):
                             頁面文字 = 取文(
                                 image,
@@ -1209,6 +1188,12 @@ if __name__ == '__main__':
     parser.add_argument('--pdf', type=str, help='取出指定文件文字')
     parser.add_argument("--arrange", help="整理指定文件頁面", action='store_true')
     parser.add_argument("--vertical_japan", help="直式日文", action='store_true')
+    parser.add_argument(
+        "--lang",
+        choices=["繁中", "簡中", "直式日文"],
+        default="繁中",
+        help="圖內文語言，預設為繁中",
+    )
     parser.add_argument("--translate", help="譯成中文", action='store_true')
     args = parser.parse_args()
     if args.setup:
@@ -1219,8 +1204,8 @@ if __name__ == '__main__':
         if args.arrange:
             整理頁面(pdf)
         else:
-            if args.vertical_japan:
-                t = 取內文(pdf, 圖內文語言='vertical_japan')
+            if (l:=args.lang)=="直式日文":
+                t = 取內文(pdf, 圖內文語言=l)
                 if args.translate:
                     from zhongwen.譯 import 譯
                     t = 譯(t)
