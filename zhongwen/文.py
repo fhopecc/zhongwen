@@ -699,6 +699,7 @@ def 字元切換(string: str) -> str:
     三、日文字母平片假名切換。
     四、符號則為全半型轉換。
     五、重碼字母進行校正。
+    六、二位元01切換。
     '''
     if not string:
         return string
@@ -724,6 +725,11 @@ def 字元切換(string: str) -> str:
             return chr(ord(c) + 0x60)
         if 是否為片假名(c):
             return chr(ord(c) - 0x60)
+
+        # 5. 二位元01切換
+        if c in ['01']:
+            if c == '0': return '1'
+            else: return '0'
 
         # 5. 拉丁字母大小寫轉換 (若無其他規則則直接進行大小寫切換)
         if c.islower():
