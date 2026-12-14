@@ -8,17 +8,39 @@ import os
 import sqlite3
 import tempfile
 
-import jaconv
+import importlib
+import subprocess
+import sys
+
+def _jaconv():
+    return importlib.import_module("jaconv")
 
 日文辭典路徑 = Path.home() / "jmdict.sqlite3"
 預設JMdict來源 = Path(__file__).resolve().parent / "resource" / "JMdict_e.gz"
 
+def 設定環境(來源檔=預設JMdict來源, 資料庫=日文辭典路徑, 重新建立=False):
+    """安裝必要套件並建立離線 JMdict 辭典；已存在時預設不重建。"""
+    套件 = ["jaconv", "sudachipy", "sudachidict_full", "lxml"]
+    print("安裝日文處理套件：" + ", ".join(套件), flush=True)
+    subprocess.run([sys.executable, "-m", "pip", "install", *套件], check=True)
+    importlib.invalidate_caches()
+    _分詞器.cache_clear()
+    # 立即驗證分詞辭典可載入，避免安裝成功但執行時才出錯。
+    _分詞器()
+    來源檔, 資料庫 = Path(來源檔), Path(資料庫)
+    if 資料庫.is_file() and not 重新建立:
+        print(f"日文辭典已存在，略過匯入：{資料庫}")
+        return 資料庫
+    if not 來源檔.is_file():
+        raise FileNotFoundError(
+            f"找不到 JMdict 原始檔：{來源檔}\n"
+            "請先將 JMdict_e.gz 放入 zhongwen/resource/ 目錄。")
+    return 建立日文辭典(來源檔, 資料庫)
 
 @lru_cache(maxsize=1)
 def _分詞器():
     from sudachipy import dictionary
     return dictionary.Dictionary(dict="full").create()
-
 
 def 日文分詞(文字: str, 模式="C", 詳細=False):
     from sudachipy import tokenizer
@@ -31,14 +53,14 @@ def 日文分詞(文字: str, 模式="C", 詳細=False):
     if not 詳細:
         return [詞.surface() for 詞 in 結果]
     return [{"詞彙": 詞.surface(), "原形": 詞.dictionary_form(),
-             "假名": jaconv.kata2hira(詞.reading_form()),
+             "假名": _jaconv().kata2hira(詞.reading_form()),
              "詞性": 詞.part_of_speech()[0],
              "起點": 詞.begin(), "終點": 詞.end()} for 詞 in 結果]
 
 
 def 取假名(文字: str, 片假名=False):
     讀音 = "".join(詞.reading_form() for 詞 in _分詞器().tokenize(文字))
-    return 讀音 if 片假名 else jaconv.kata2hira(讀音)
+    return 讀音 if 片假名 else _jaconv().kata2hira(讀音)
 
 
 def 建立日文辭典(來源檔=預設JMdict來源, 資料庫=日文辭典路徑):
@@ -138,7 +160,7 @@ def 查日文詞義(詞彙: str, 假名: str = "", 資料庫=None) -> str:
     path = Path(資料庫) if 資料庫 else 日文辭典路徑
     if not path.is_file():
         raise FileNotFoundError(f"尚未建立日文辭典：{path}")
-    假名 = jaconv.kata2hira(假名)
+    假名 = _jaconv().kata2hira(假名)
     with sqlite3.connect(path) as db:
         db.row_factory = sqlite3.Row
         candidates = db.execute("SELECT DISTINCT entry_id FROM form WHERE text=?", (詞彙,)).fetchall()
@@ -146,10 +168,10 @@ def 查日文詞義(詞彙: str, 假名: str = "", 資料庫=None) -> str:
         for candidate in candidates:
             eid = candidate[0]
             readings = [r[0] for r in db.execute("SELECT text FROM form WHERE entry_id=? AND reading=1", (eid,))]
-            if 假名 and not any(jaconv.kata2hira(r) == 假名 for r in readings):
+            if 假名 and not any(_jaconv().kata2hira(r) == 假名 for r in readings):
                 continue
             if 假名:
-                relevant = [r for r in readings if jaconv.kata2hira(r) == 假名]
+                relevant = [r for r in readings if _jaconv().kata2hira(r) == 假名]
                 if any(db.execute("SELECT 1 FROM reading_restr WHERE entry_id=? AND reading=? LIMIT 1", (eid,r)).fetchone() and
                        not db.execute("SELECT 1 FROM reading_restr WHERE entry_id=? AND reading=? AND kanji=?", (eid,r,詞彙)).fetchone()
                        for r in relevant):
@@ -161,7 +183,7 @@ def 查日文詞義(詞彙: str, 假名: str = "", 資料庫=None) -> str:
                 reading_restr = [r[1] for r in restrictions if r[0] == 'reading']
                 if kanji_restr and 詞彙 not in kanji_restr:
                     continue
-                if reading_restr and 假名 and not any(jaconv.kata2hira(r) == 假名 for r in reading_restr):
+                if reading_restr and 假名 and not any(_jaconv().kata2hira(r) == 假名 for r in reading_restr):
                     continue
                 if meaning not in results:
                     results.append(meaning)
@@ -176,7 +198,7 @@ def 查游標日文詞(文字: str, 位置: int) -> dict:
     for 詞 in _分詞器().tokenize(文字, tokenizer.Tokenizer.SplitMode.C):
         if 詞.begin() <= 位置 < 詞.end():
             原形 = 詞.dictionary_form()
-            假名 = jaconv.kata2hira(詞.reading_form())
+            假名 = _jaconv().kata2hira(詞.reading_form())
             return {"詞彙": 詞.surface(), "原形": 原形, "假名": 假名,
                     "詞性": 詞.part_of_speech()[0],
                     "字義": 查日文詞義(原形, 假名)}
@@ -188,12 +210,15 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="建立離線 JMdict SQLite 或查詢日文")
     parser.add_argument("--import-jmdict", dest="source", nargs="?", const=str(預設JMdict來源),
                         help="匯入 JMdict；省略路徑時使用 zhongwen/resource/JMdict_e.gz")
+    parser.add_argument("--setup", action="store_true", help="安裝套件並建立日文辭典（若已存在則略過）")
     parser.add_argument("--word", help="查詢日文詞")
     parser.add_argument("--reading", default="", help="假名讀音")
     args = parser.parse_args()
+    if args.setup:
+        設定環境()
     if args.source:
         建立日文辭典(args.source)
     if args.word:
         print(f"{args.word}【{取假名(args.word)}】\n{查日文詞義(args.word, args.reading)}")
-    if not args.source and not args.word:
+    if not args.setup and not args.source and not args.word:
         parser.print_help()

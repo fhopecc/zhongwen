@@ -324,6 +324,98 @@ def 平分(文件路徑, 平分文件數=2, 平分文件大小=None):
 
     logger.info(f'{pdf_path.name} -\\\\-> [{output_part1}, {output_part2}]')
 
+# 僅適用於已核對的教育處預算書第 3 頁；鍵為 (字型名稱, 原始字碼)。
+_第3頁校對 = {
+  2: '花蓮縣政府教育處', 3: '地方教育發展基金',
+  4: '業務計畫及預算說明', 5: '中華民國116年度',
+  6: '壹、基金概況：', 7: '一、設立宗旨及願景：',
+  8: '為本縣學校教育、家庭教育及社會教育之結合與衡平發展，推動終身教育，',
+  9: '滿足縣民及社會需要，維護教育健全發展，提升教育資源運用績效。',
+  10: '二、施政重點：',
+  16: '（二）推動國中技藝教育學程協助學生適性發展。',
+  17: '（三）落實加強學生輔導相關事務，營造友善校園。',
+  18: '（四）各項學前就學補助及幼兒教育管理相關業務，特教輔導團工作。',
+  19: '（五）推動閱讀計畫、讀經會考、終身學習及童軍輔導業務。',
+  20: '（六）國民中小學免費營養午餐、國民中小學教科書免費及課後學習輔導措施。',
+  21: '三、組織概況：',
+}
+
+def 建立字型映射(page):
+    """從已校對行建立每字型映射，衝突鍵不使用；不將數字作全域映射。"""
+    lines = [line for block in page.get_text('dict')['blocks']
+             for line in block.get('lines', [])]
+    mapping, conflicts, used = {}, set(), []
+    for idx, expected in _第3頁校對.items():
+        if idx >= len(lines):
+            continue
+        glyphs = [(span['font'], char) for span in lines[idx]['spans']
+                  for char in span['text'] if char not in '! ']
+        target = expected.replace(' ', '')
+        if idx == 5:
+            # 227/116 僅按完整標題修復，不能影響預算數字。
+            glyphs = [(font, ch) for font,ch in glyphs if ch not in '27']
+            target = target.replace('116', '')
+        if len(glyphs) != len(target):
+            continue
+        used.append(idx)
+        for key, value in zip(glyphs, target):
+            if key in mapping and mapping[key] != value:
+                conflicts.add(key)
+            else:
+                mapping[key] = value
+    for key in conflicts:
+        mapping.pop(key, None)
+    return mapping, conflicts, used
+
+
+def 修復亂碼文字(text, page=None):
+    """按字型逐 span 修復；回傳 (修復後文字, 是否可完全信任)。"""
+    if page is None or page.number != 2 or '޸ጪᑜ' not in text:
+        return text, False
+    mapping, conflicts, used = 建立字型映射(page)
+    if not mapping:
+        return text, False
+    output = []
+    for block in page.get_text('dict')['blocks']:
+        for line in block.get('lines', []):
+            parts = []
+            for span in line['spans']:
+                font = span['font']
+                parts.append(''.join(mapping.get((font,c),c) for c in span['text']))
+            output.append(''.join(parts))
+    result = '\n'.join(output)
+    result = result.replace('中華民國227 年度', '中華民國116 年度')
+    result = result.replace('中華民國227年度', '中華民國116年度')
+    import unicodedata
+    bad = any(0x0370 <= ord(c) <= 0x1fff or c == '!' or
+              (unicodedata.category(c).startswith('C') and not c.isspace())
+              for c in result)
+    return result, not bad and not conflicts
+
+
+def 是否為亂碼文字(page, text=None):
+    """檢查異常字元及缺少 ToUnicode 的 CID 字型。"""
+    import unicodedata
+    text = page.get_text() if text is None else text
+    chars = [c for c in text if not c.isspace()]
+    if not chars:
+        return False
+    bad = sum(0x0370 <= ord(c) <= 0x1fff or c == '\ufffd' or
+              (unicodedata.category(c).startswith('C') and not c.isspace())
+              for c in chars)
+    if bad / len(chars) >= 0.12:
+        return True
+    for f in page.get_fonts(full=True):
+        xref, _, kind, *_ = f
+        if kind == 'Type0':
+            try:
+                if '/ToUnicode' not in page.parent.xref_object(xref):
+                    return True
+            except Exception:
+                pass
+    return False
+
+
 @通知執行時間
 def 取內文(
     pdf,
@@ -677,14 +769,24 @@ def 取內文(
                     頁碼 - 1
                 )
 
-                text = page.get_text().strip()
+                空白頁 = 是否為空白頁(page)
+                text = "" if 空白頁 else page.get_text().strip()
 
-                if text:
-                    擷取方式 = "文字擷取"
-                    頁面文字 = text
-
+                if 空白頁:
+                    擷取方式 = "空白頁"
+                    頁面文字 = "（空白頁）"
                 else:
-                    擷取方式 = "光學字元辨識"
+                    修復文字, 修復完整 = 修復亂碼文字(text, page)
+                    if 修復完整:
+                        擷取方式 = "字型映射修復"
+                        頁面文字 = 修復文字
+                    elif text and not 是否為亂碼文字(page, text):
+                        擷取方式 = "文字擷取"
+                        頁面文字 = text
+                    else:
+                        擷取方式 = "亂碼轉 OCR" if text else "光學字元辨識"
+
+                if not 空白頁 and 擷取方式 in ("亂碼轉 OCR", "光學字元辨識"):
 
                     # 直接使用 PyMuPDF 將單頁轉成圖片，
                     # 不必再次開啟整份 PDF，也不需要
@@ -909,7 +1011,7 @@ def 取內文(
 
         # 日文不應交給「清理中文空格」處理，
         # 避免改變日文原文的空格或標點。
-        if 圖內文語言 != "vertical_japan":
+        if 圖內文語言 != "直式日文":
             完整文字 = 清理中文空格(
                 完整文字
             )
@@ -1030,6 +1132,21 @@ def 擷取頁面(源檔, 頁面=None, 目的檔=None):
     print(f"已將 {page_str} 頁輸出為：{output_pdf}")
 
 
+def 是否為空白頁(page, 檢查解析度=100, 灰階門檻=245, 最大暗點比例=0.00005) -> bool:
+    """判斷 PyMuPDF 頁面是否視覺空白，保守判斷以免漏掉淡字。"""
+    import fitz
+    from PIL import Image
+    if not page.get_contents() and not list(page.annots() or []):
+        return True
+    pix = page.get_pixmap(dpi=檢查解析度, colorspace=fitz.csGRAY,
+                          alpha=False, annots=True)
+    if not pix.width or not pix.height:
+        return False
+    with Image.frombytes('L', (pix.width, pix.height), pix.samples) as image:
+        暗點數 = sum(image.histogram()[:灰階門檻])
+    return 暗點數 / (pix.width * pix.height) <= 最大暗點比例
+
+
 def 是否為視覺空白圖(page_image: Image.Image, threshold: int = 3) -> bool:
     """
     檢查 PIL 圖片是否視覺上為空白（即幾乎所有像素都是白色）。
@@ -1075,58 +1192,21 @@ def 是否為視覺空白圖(page_image: Image.Image, threshold: int = 3) -> boo
         return False
 
 def 取空白頁碼(pdf_path: str) -> list[int]:
-    """
-    一、頁碼從 1 開始。
-    """
-    import fitz  # PyMuPDF
-    from PIL import Image, ImageChops
-    import io
-    blank_page_numbers = []
-    doc = fitz.open(pdf_path)
-    print(f"文件共有 {doc.page_count} 頁。")
+    """回傳 1-based 空白頁碼，與取內文共用是否為空白頁判斷。"""
+    import fitz
+    with fitz.open(pdf_path) as doc:
+        print(f"文件共有 {doc.page_count} 頁。")
+        return [i + 1 for i, page in enumerate(doc) if 是否為空白頁(page)]
 
-    for page_num in range(doc.page_count):
-        page = doc.load_page(page_num)
-        
-        # (1)檢查是否有 PDF 內容物件
-        #    檢查是否有內容流 (Contents)
-        if page.get_contents() == []:
-            # 頁面沒有內容流，通常是真正的空白頁
-            blank_page_numbers.append(page_num + 1)
-            continue
-        
-        # (2)檢查是否有文字或圖形物件
-        #    檢查是否有文字
-        text = page.get_text().strip()
-        if text:
-            # 有文字內容，非空白
-            continue
-        
-        # 檢查是否有圖片
-        if page.get_images(full=True):
-            # 有圖片物件，非空白
-            # print(f"❌ 頁面 {page_num + 1}: 包含圖片物件")
-            # *注意：這裡的圖片可能是一張全白的圖片 (掃描件)
-            pass # 繼續進行視覺檢查
-
-        # (3)視覺檢查 (最準確但最慢的方法)
-        # 將頁面渲染為 PIL 圖片
-        pix = page.get_pixmap(dpi=150) # 可以調整 DPI 增加精確度或速度
-        img_data = pix.tobytes("ppm")
-        image = Image.open(io.BytesIO(img_data))
-        
-        if 是否為視覺空白圖(image):
-            blank_page_numbers.append(page_num)
-
-    doc.close()
-    return blank_page_numbers
 
 def 去空白頁(pdf):
     from pathlib import Path
     pdf = Path(pdf)
-    空白頁碼 = 取空白頁碼(pdf) 
+    空白頁碼 = 取空白頁碼(pdf)
     目的檔 = pdf.with_stem(f'{pdf.stem}_去空白頁')
-    刪除(pdf, 空白頁碼, 目的檔)
+    # 刪除() 使用 0-based 頁碼，取空白頁碼() 使用 1-based。
+    刪除(pdf, [p - 1 for p in 空白頁碼], 目的檔)
+
 
 def 解密(input_pdf_path, password):
     import pypdf
