@@ -4,16 +4,46 @@ import unittest
 class Test(unittest.TestCase):
     '依方法名稱字母順序測試'
     def test(self):
-        from zhongwen.帳 import 紀錄, 交易
+        from zhongwen.帳 import 紀錄, 交易, 股票交易
         from zhongwen.帳 import 取日記帳紀錄, 取交易表示文字, 自備註取交易
         from zhongwen.帳 import 取交易表示繪文字
         from zhongwen.帳 import 自備註取交易, 重載
         from zhongwen.表 import 表示
         from 財務.日記帳 import 日記帳
         import re
+        t = 股票交易('115.6.19', '買入', '台積電', 1000, '股票', 100000, '借券', -100000)
+        self.assertIsInstance(t, 交易)
+        self.assertEqual(t.股票, '台積電')
+        self.assertEqual(t.股數, 1000)
+        print(t)
+        self.assertFalse(True)
+        t = 股票交易('115.6.20', '股票股利', '台積電', 100)
+        self.assertEqual(t.紀錄清單, [])
+        self.assertIn('無金額分錄', str(t))
+        self.assertIn('100', t.多行表達)
+        t = 股票交易('115.6.21', '一拆二', '台積電', 1000)
+        self.assertEqual(t.股數, 1000)
+        self.assertEqual(t.紀錄清單, [])
+        t = 股票交易('115.6.22', '賣出', '台積電', -100, '借券', 11000, '股票', -10000, '股票處分利益', -1000)
         t = 交易.自文字解析("全家代付品寄送二手書至讀冊費用45元")
         print(t.多行表達)
-        self.assertFalse(True)
+        self.assertEqual(sum(r.金額 for r in t.紀錄清單), 0)
+        t = 股票交易('115.6.22', '賣出', '台積電', -100, '借券', 9000, '股票處分損失', 1000, '股票', -10000)
+        self.assertEqual(t.股數, -100)
+        t = 股票交易('115.6.22', '配息', '台積電', 0, '借券', 100, '股利', -100)
+        self.assertEqual(t.股數, 0)
+        self.assertEqual(股票交易.取科目類別('股票'), '資產')
+        for k in 股票交易.收支科目:
+            self.assertEqual(股票交易.取科目類別(k), '收支')
+        with self.assertRaises(ValueError):
+            股票交易('115.6.19', '買入', '台積電', 100, '股票', 1000, '現金', -1000)
+        for amount in (-900, -1100):
+            with self.subTest(amount=amount), self.assertRaises(ValueError):
+                股票交易('115.6.19', '買入', '台積電', 100, '股票', 1000, '借券', amount)
+        with self.assertRaises(ValueError):
+            股票交易('115.6.19', '無異動', '台積電', 0)
+
+
         t = 交易.自文字解析("縣府福利社購當歸茶葉蛋2顆25元作早餐")
         print(t.多行表達)
         t = 交易.自文字解析("115.4.1繳公教貸款第84之2期，分錄為借記公教貸款1000元、利息20元，貸記土銀1020元")

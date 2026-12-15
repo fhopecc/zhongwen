@@ -50,7 +50,7 @@ class 交易:
         i = 0
         for e in self.紀錄清單:
             i+=e.金額
-        if i > 0:
+        if i != 0:
             msg = f'交易分錄{self.紀錄清單}借貸不平衡，借貸散總為{i}'
             raise ValueError(msg)
 
@@ -139,6 +139,51 @@ class 交易:
             乾淨科目 = 科目.replace('貸記', '').strip()
             結果清單.append((乾淨科目, -int(金額文字)))
         return 結果清單
+
+class 股票交易(交易):
+    """股數正值為增加持股，負值為減少持股；允許只有股票股數變動而無金額分錄。"""
+    允許科目 = frozenset(('股票', '借券', '股利', '股票處分利益', '股票處分損失'
+                         ,'郵局', '土銀', '富邦', '中信'))
+    資產科目 = frozenset(('股票',))
+    收支科目 = 允許科目 - 資產科目
+
+    def __init__(self, 日期, 交易事項: str, 股票: str, 股數: int, *紀錄清單):
+        if not isinstance(股票, str) or not 股票.strip():
+            raise ValueError('股票名稱不可空白')
+        if isinstance(股數, bool) or not isinstance(股數, int):
+            raise TypeError('股數必須為整數')
+        if len(紀錄清單) % 2:
+            raise ValueError('分錄必須是科目與金額配對')
+        if not 紀錄清單:
+            # 股票股利或股票分割：僅改變股數，不影響帳面金額。
+            if 股數 == 0:
+                raise ValueError('無分錄時股數不可為零')
+        for 科目 in 紀錄清單[::2]:
+            if 科目 not in self.允許科目:
+                raise ValueError(f'不允許科目：{科目}')
+        super().__init__(日期, 交易事項, *紀錄清單)
+        self.股票 = 股票.strip()
+        self.股數 = 股數
+
+    @classmethod
+    def 取科目類別(cls, 科目):
+        if 科目 not in cls.允許科目:
+            raise ValueError(f'不允許科目：{科目}')
+        return '資產' if 科目 in cls.資產科目 else '收支'
+
+    def __str__(self):
+        from zhongwen.時 import 取民國日期
+        if not self.紀錄清單:
+            return f'{取交易日(self.日期)}{self.交易事項}（股票：{self.股票}，股數：{self.股數:+,}股，無金額分錄）'
+        return f'{super().__str__()}（股票：{self.股票}，股數：{self.股數:+,}股）'
+
+    __repr__ = __str__
+
+    @property
+    def 多行表達(self):
+        if not self.紀錄清單:
+            return str(self)
+        return super().多行表達 + f'\n股票：{self.股票}，股數：{self.股數:+,}股'
 
 def 取分錄明細等寬字表達(分錄明細:list, 行寬=20, 數寬=7):
     '''
