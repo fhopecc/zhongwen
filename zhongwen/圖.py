@@ -12,7 +12,6 @@ from zhongwen.程式 import 通知執行時間
 import os
 import tempfile
 
-
 待識圖目錄 = Path(tempfile.gettempdir()) / "to_ocr"
 
 # 模型與轉換器快取
@@ -875,7 +874,6 @@ def main():
         )
     else:
         parser.print_help()
-
 
 if __name__ == "__main__":
     main()

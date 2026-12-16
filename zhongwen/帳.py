@@ -158,9 +158,9 @@ class 股票交易(交易):
             # 股票股利或股票分割：僅改變股數，不影響帳面金額。
             if 股數 == 0:
                 raise ValueError('無分錄時股數不可為零')
-        for 科目 in 紀錄清單[::2]:
-            if 科目 not in self.允許科目:
-                raise ValueError(f'不允許科目：{科目}')
+        # for 科目 in 紀錄清單[::2]:
+        #     if 科目 not in self.允許科目:
+        #         raise ValueError(f'不允許科目：{科目}')
         super().__init__(日期, 交易事項, *紀錄清單)
         self.股票 = 股票.strip()
         self.股數 = 股數

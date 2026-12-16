@@ -8,6 +8,22 @@ logger = logging.getLogger(Path(__file__).stem)
 
 cache = Cache(Path.home() / 'cache' / Path(__file__).stem)
 
+def 設定環境():
+    r"""
+    一、安裝套件 pdf2image，先至github下載 poppler-windows 預編檔，
+        放到 poppler_path=r'C:\Program Files\poppler-24.08.0\Library\bin'
+        指定之目錄。
+    """
+    from zhongwen.winman import 建立傳送到項目, 增加檔案右鍵選單功能
+    from zhongwen.python import 安裝套件
+    import sys
+    logger.info('設定 pdf 功能')
+    cmd =  f'"{sys.executable}" -m zhongwen.pdf --merge_pdfs %* && pause'
+    建立傳送到項目('合併為PDF', cmd)
+    cmd = f'cmd.exe /c "{sys.executable} -m zhongwen.pdf --arrange --pdf %1 || pause"'
+    增加檔案右鍵選單功能('整理頁面', cmd, 'pdf')
+
+
 def 整理頁面(pdf):
     '整理頁面'
     import time
@@ -168,23 +184,6 @@ def 移動(源檔, 頁面, 移動頁數, 目的檔=None):
         print(f"錯誤：找不到檔案 {input_pdf_path}")
     except Exception as e:
         print(f"發生錯誤：{e}")
-
-def 設定環境():
-    r"""
-    一、安裝套件 pdf2image，先至github下載 poppler-windows 預編檔，
-        放到 poppler_path=r'C:\Program Files\poppler-24.08.0\Library\bin'
-        指定之目錄。
-    """
-    from zhongwen.winman import 建立傳送到項目, 增加檔案右鍵選單功能
-    from zhongwen.python import 安裝套件
-    import sys
-    logger.info('設定 pdf 功能')
-    cmd =  f'"{sys.executable}" -m zhongwen.pdf --merge_pdfs %* && pause'
-    建立傳送到項目('合併為PDF', cmd)
-
-    cmd = f'cmd.exe /c "{sys.executable} -m zhongwen.pdf --arrange --pdf %1 || pause"'
-    增加檔案右鍵選單功能('整理頁面', cmd, 'pdf')
-
 
 def 解鎖(pdfs, 覆蓋原檔=False):
     import PyPDF2
