@@ -176,12 +176,24 @@ class 股票交易(交易):
                 r'(?P<方向>買進|買入|賣出|賣掉)\s*'
                 r'(?P<股票>.+?)\s*(?P<股數>\d[\d,]*)\s*股'
                 r'(?:\s*含手續費\s*(?P<手續費>\d[\d,]*)\s*元)?')
-        if re.match(r'^\s*每股', 文):
-            日期, 事項 = date.today(), 文.strip()
+        # 先辨識交易細節，再保留前面的交易理由。
+        # 日期可省略；有日期時仍沿用原有相對日期解析器。
+        交易起點 = re.search(r'每股\s*\d+(?:\.\d+)?\s*元\s*(?:買進|買入|賣出|賣掉)', 文)
+        if not 交易起點:
+            raise ValueError(f'無法解析股票交易：{文}')
+        前段 = 文[:交易起點.start()].strip()
+        細節 = 文[交易起點.start():].strip()
+        if not 前段 or not re.search(r'\d', 前段) and not re.search(r'今|昨|前|大前', 前段):
+            日期 = date.today()
+            理由 = 前段
         else:
-            日期, (起, 迄) = 取相對日期(文, True)
-            事項 = (文[:起] + 文[迄:]).strip()
-        匹配 = re.fullmatch(模式, 事項)
+            try:
+                日期, (起, 迄) = 取相對日期(前段, True)
+                理由 = (前段[:起] + 前段[迄:]).strip()
+            except (ValueError, TypeError, IndexError):
+                日期, 理由 = date.today(), 前段
+        事項 = f'{理由}{細節}'
+        匹配 = re.fullmatch(模式, 細節)
         if not 匹配:
             raise ValueError(f'無法解析股票交易：{文}')
         股數 = int(匹配['股數'].replace(',', ''))
