@@ -12,10 +12,12 @@ class Test(unittest.TestCase):
         from 財務.日記帳 import 日記帳
         from 財務.股票 import 股票明細帳
         import re
+        t = 股票交易.自文字解析('每股82元買進元大期150股')
+        print(t)
+        self.assertFalse(True)
         t = 股票交易('115.12.1', '元大期借券月結', '元大期', 0, '富邦', 119, '借券', -119)
         st = 股票明細帳()
         # st.插入股票交易(t)
-        self.assertFalse(True)
         t = 股票交易('115.6.19', '買入', '台積電', 1000, '股票', 100000, '借券', -100000)
         self.assertIsInstance(t, 交易)
         self.assertEqual(t.股票, '台積電')

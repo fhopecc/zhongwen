@@ -166,16 +166,53 @@ class 股票交易(交易):
         self.股數 = 股數
 
     @classmethod
+    def 自文字解析(cls, 文: str) -> Self:
+        """解析股票買賣；未提供日期使用今日，未提供手續費按成交額乘0.1425%除3計算。"""
+        import re
+        from datetime import date
+        from decimal import Decimal, ROUND_HALF_UP
+        from zhongwen.時 import 取相對日期
+        模式 = (r'每股\s*(?P<單價>\d+(?:\.\d+)?)\s*元\s*'
+                r'(?P<方向>買進|買入|賣出|賣掉)\s*'
+                r'(?P<股票>.+?)\s*(?P<股數>\d[\d,]*)\s*股'
+                r'(?:\s*含手續費\s*(?P<手續費>\d[\d,]*)\s*元)?')
+        if re.match(r'^\s*每股', 文):
+            日期, 事項 = date.today(), 文.strip()
+        else:
+            日期, (起, 迄) = 取相對日期(文, True)
+            事項 = (文[:起] + 文[迄:]).strip()
+        匹配 = re.fullmatch(模式, 事項)
+        if not 匹配:
+            raise ValueError(f'無法解析股票交易：{文}')
+        股數 = int(匹配['股數'].replace(',', ''))
+        if 股數 <= 0:
+            raise ValueError('股數必須大於零')
+        成交金額 = Decimal(匹配['單價']) * 股數
+        手續費 = (int(匹配['手續費'].replace(',', '')) if 匹配['手續費'] is not None
+                  else int((成交金額 * Decimal('0.001425') / 3).quantize(Decimal('1'), rounding=ROUND_HALF_UP)))
+        成交金額 = int(成交金額.quantize(Decimal('1'), rounding=ROUND_HALF_UP))
+        買進 = 匹配['方向'] in ('買進', '買入')
+        金額 = 成交金額 + 手續費 if 買進 else 成交金額 - 手續費
+        if 金額 < 0:
+            raise ValueError('手續費不可超過賣出成交金額')
+        股票 = 匹配['股票']
+        return cls(日期, 事項, 股票, 股數 if 買進 else -股數,
+                   '股票', 金額 if 買進 else -金額,
+                   f'土銀應付{股票}股款' if 買進 else f'中信應收{股票}股款',
+                   -金額 if 買進 else 金額)
+
+    @classmethod
     def 取科目類別(cls, 科目):
         if 科目 not in cls.允許科目:
             raise ValueError(f'不允許科目：{科目}')
         return '資產' if 科目 in cls.資產科目 else '收支'
 
     def __str__(self):
-        from zhongwen.時 import 取民國日期
+        異動 = '增加' if self.股數 > 0 else '減少'
+        股票異動 = f'股票{self.股票}{異動}{abs(self.股數):,}股'
         if not self.紀錄清單:
-            return f'{取交易日(self.日期)}{self.交易事項}（股票：{self.股票}，股數：{self.股數:+,}股，無金額分錄）'
-        return f'{super().__str__()}（股票：{self.股票}，股數：{self.股數:+,}股）'
+            return f'{取交易日(self.日期)}{self.交易事項}，{股票異動}'
+        return f'{super().__str__()}，{股票異動}'
 
     __repr__ = __str__
 
