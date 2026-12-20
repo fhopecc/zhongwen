@@ -18,9 +18,7 @@ def 取錯誤位置清單(errmsg):
 
     # 執行函數項目樣式(File "path", line num, in func)
     frame_pattern = re.compile(r'^\s*File\s+"(.+)",\s+line\s+(\d+)(.*)')
-    
     current_frame = None
-    
     for line in lines:
         line = line.strip()
         match = frame_pattern.match(line)
@@ -121,7 +119,6 @@ def find_testfile(f:Path, debug=True):
         for c in 檔名:
             if 是否為中文字元(c): return True
         return False
-    
     測試檔前綴 = '測' if 是否為中文檔名(f.name) else 'test_' 
 
     test = f
