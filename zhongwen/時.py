@@ -254,7 +254,7 @@ def 取上年度():
 def 取民國日期(日期=None, 格式='%Y%m%d', 昨今明表達=False):
     '%Y表年數、%m表月數前置0、%d表日數前置0、%M表月數不前置0'
     import pandas as pd
-    d = 取日期(日期)
+    d = 取相對日期(日期)
     fmt = 格式
 
     if not d: d = 今日
