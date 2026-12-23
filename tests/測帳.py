@@ -5,14 +5,12 @@ class Test(unittest.TestCase):
     '依方法名稱字母順序測試'
     def test(self):
         from zhongwen.帳 import 紀錄, 交易, 股票交易
-        from zhongwen.帳 import 取日記帳紀錄, 取交易表示文字, 自備註取交易
-        from zhongwen.帳 import 取交易表示繪文字
-        from zhongwen.帳 import 自備註取交易, 重載
+        from zhongwen.帳 import 重載
         from zhongwen.表 import 表示
         from 財務.日記帳 import 日記帳
         from 財務.股票 import 股票明細帳
         import re
-        t = 股票交易.自文字解析('每股82元買進元大期150股')
+        t = 股票交易.自文字解析('每股247元買進崑鼎100股，手續費13元')
         print(t)
         self.assertFalse(True)
         t = 股票交易('115.12.1', '元大期借券月結', '元大期', 0, '富邦', 119, '借券', -119)
