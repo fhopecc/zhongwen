@@ -268,7 +268,7 @@ def 載入關鍵字模式表(f=Path(__file__).parent / 'resource' / '借項關�
     with open(f, 'r', encoding='utf8') as f:
         ls = f.readlines()
         for l in ls:
-            kws = l.strip().split(' ')            
+            kws = l.strip().split(' ')
         return [(re.compile("("+'|'.join(kws[1:])+")", flags=re.IGNORECASE)
                ,kws[0]) for kws in [l.strip().split(' ') for l in ls]]
 
@@ -281,14 +281,14 @@ def 取借項(desc):
     '依備註所含關鍵字推論借項科目'
     for pat in 載入關鍵字模式表(f=Path(__file__).parent / 'resource' / '借項關鍵字'):
         if pat[0].search(desc):
-            return pat[1] 
+            return pat[1]
     return '食'
 
 def 取貸項(desc):
     '依 desc 內容關鍵字推論貸項'
     for pat in 載入關鍵字模式表(f=Path(__file__).parent / 'resource' / '貸項關鍵字'):
         if pat[0].search(desc):
-            return pat[1] 
+            return pat[1]
     return '現金'
 
 def 取金額(desc):
