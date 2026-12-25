@@ -89,9 +89,11 @@ class 交易:
         return '\n'.join(ms)
 
     @classmethod
-    def 自文字解析(cls, 文:str) -> Self:
+    def 自文字解析(cls, 文:str, 借項解析=None, 貸項解析=None) -> Self:
         from zhongwen.數 import 取數值
         from zhongwen.時 import 取相對日期
+        借項解析 = 取借項 if 借項解析 is None else 借項解析
+        貸項解析 = 取貸項 if 貸項解析 is None else 貸項解析
         日期 = 借項科目 = 貸項科目 = 金額 = ''
         日期, (日期起, 日期迄)= 取相對日期(文, True)
         # 日期 = 取交易日(日期)
@@ -103,8 +105,8 @@ class 交易:
             from itertools import chain
             紀錄清單 = list(chain.from_iterable(紀錄清單))
         except ValueError:
-            借項科目 = 取借項(交易事項)
-            貸項科目 = 取貸項(交易事項)
+            借項科目 = 借項解析(交易事項)
+            貸項科目 = 貸項解析(交易事項)
             金額 = 取金額(交易事項)
             if 金額 is None:
                 raise ValueError(f'「{交易事項}」無金額！')
@@ -268,7 +270,7 @@ def 載入關鍵字模式表(f=Path(__file__).parent / 'resource' / '借項關�
     with open(f, 'r', encoding='utf8') as f:
         ls = f.readlines()
         for l in ls:
-            kws = l.strip().split(' ')
+            kws = l.strip().split(' ')            
         return [(re.compile("("+'|'.join(kws[1:])+")", flags=re.IGNORECASE)
                ,kws[0]) for kws in [l.strip().split(' ') for l in ls]]
 
@@ -281,14 +283,14 @@ def 取借項(desc):
     '依備註所含關鍵字推論借項科目'
     for pat in 載入關鍵字模式表(f=Path(__file__).parent / 'resource' / '借項關鍵字'):
         if pat[0].search(desc):
-            return pat[1]
+            return pat[1] 
     return '食'
 
 def 取貸項(desc):
     '依 desc 內容關鍵字推論貸項'
     for pat in 載入關鍵字模式表(f=Path(__file__).parent / 'resource' / '貸項關鍵字'):
         if pat[0].search(desc):
-            return pat[1]
+            return pat[1] 
     return '現金'
 
 def 取金額(desc):
