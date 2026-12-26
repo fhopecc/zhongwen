@@ -5,14 +5,33 @@ import subprocess
 import time
 import unicodedata
 import urllib.request
+from functools import lru_cache
 
+@lru_cache(maxsize=1)
+def 是否有顯示卡() -> bool:
+    """判斷是否有可初始化的 NVIDIA CUDA 驅動程式。"""
+    from functools import lru_cache
+    import ctypes
+    try:
+        cuda = ctypes.WinDLL("nvcuda.dll")
+
+        if cuda.cuInit(0) != 0:
+            return False
+
+        count = ctypes.c_int()
+        if cuda.cuDeviceGetCount(ctypes.byref(count)) != 0:
+            return False
+
+        return count.value > 0
+
+    except (OSError, AttributeError):
+        return False
 
 class 偶:
-    def __init__(self, 靈='qwen3:4b'):
+    def __init__(self, 靈='qwen3:4b-instruct'):
         self.靈 = 靈
         self.網址 = 'http://localhost:11434/api/chat'
         self.步數 = 6
-        self.摘述靈 = 'qwen3:4b-instruct'
         self.上下文 = 4096
         self.輸出上限 = 512
         self.安全緩衝 = 256
@@ -70,21 +89,67 @@ class 偶:
             return []
 
     def 取資源(self):
+        """傳回可用 RAM、VRAM，單位 GiB。"""
+        import os
+        import shutil
+        import subprocess
+        from pathlib import Path
+
         ram = vram = None
+
         try:
             import psutil
             ram = psutil.virtual_memory().available / 1024**3
         except (ImportError, OSError):
             pass
+
+        # 優先從 PATH 尋找
+        nvidia_smi = shutil.which("nvidia-smi")
+
+        # Windows NVIDIA 常見安裝位置
+        if not nvidia_smi:
+            candidates = [
+                Path(os.environ.get("ProgramW6432", "C:/Program Files"))
+                / "NVIDIA Corporation/NVSMI/nvidia-smi.exe",
+
+                Path(os.environ.get("SystemRoot", "C:/Windows"))
+                / "System32/nvidia-smi.exe",
+            ]
+
+            nvidia_smi = next(
+                (str(p) for p in candidates if p.is_file()),
+                None
+            )
+
+        if not nvidia_smi:
+            print("找不到 nvidia-smi.exe")
+            return ram, None
+
         try:
-            p = subprocess.run(['nvidia-smi', '--query-gpu=memory.free',
-                '--format=csv,noheader,nounits'], capture_output=True,
-                text=True, timeout=5, check=True)
-            nums = [int(x.strip()) for x in p.stdout.splitlines() if x.strip().isdigit()]
+            p = subprocess.run(
+                [
+                    nvidia_smi,
+                    "--query-gpu=memory.free",
+                    "--format=csv,noheader,nounits",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=True,
+            )
+
+            nums = [
+                int(x.strip())
+                for x in p.stdout.splitlines()
+                if x.strip().isdigit()
+            ]
+
             if nums:
                 vram = max(nums) / 1024
-        except (OSError, subprocess.SubprocessError, ValueError):
-            pass
+
+        except (OSError, subprocess.SubprocessError, ValueError) as e:
+            print(f"查詢 NVIDIA VRAM 失敗：{e}")
+
         return ram, vram
 
     def 估算載入後顯存(self, free, model=None):
@@ -190,83 +255,6 @@ class 偶:
         if self.最近速度: print(f'生成速度：{self.最近速度:.1f} tokens/秒；體驗感：{self.速率體驗(self.最近速度)}')
         if result.get('total_duration'): print(f'總耗時：{result["total_duration"]/1e9:.1f} 秒')
         return result
-
-    def 摘述規格(self, 文字):
-        """依字數分級，回傳目標中文字數、輸出 Token 上限、短文模式。"""
-        字數 = len(文字.strip())
-        if 字數 <= 200:
-            比例, 最少, 最多, 短文 = .60, 35, 140, True
-        elif 字數 <= 1000:
-            比例, 最少, 最多, 短文 = .40, 80, 500, False
-        elif 字數 <= 5000:
-            比例, 最少, 最多, 短文 = .28, 200, 1500, False
-        else:
-            比例, 最少, 最多, 短文 = .20, 500, 4000, False
-        目標 = min(最多, max(最少, round(字數*比例)))
-        # 目標字數不是硬性截斷；token 上限保留中文分詞及標點餘量。
-        限制 = min(2048, max(128, int(目標*1.7)+48))
-        if 短文: 限制 = min(256, 限制)
-        return 目標, 限制, 短文
-
-    def 摘述(self, 內容):
-        """獨立摘述，與對話歷史隔離，不使用工具。"""
-        if isinstance(內容, list):
-            文字 = '\n'.join(f"[{m.get('role', '未知')}] {m.get('content', '')}"
-                          for m in 內容 if isinstance(m, dict))
-        elif isinstance(內容, str): 文字 = 內容
-        else: raise TypeError('摘述內容須為字串或訊息列表')
-        if not 文字.strip(): return '沒有可摘述的內容。'
-        names = {m.get('name') or m.get('model') for m in self.模型清單()}
-        if self.摘述靈 not in names:
-            return f'請先安裝摘述模型：ollama pull {self.摘述靈}。不自動退回思考模型。'
-        print('\n[摘述環境與資源]')
-        self.檢視環境()
-        _, vram = self.取資源()
-        remain, _, _, note = self.估算載入後顯存(vram, self.摘述靈)
-        print(f'摘述模型：{self.摘述靈}；think=False；tools=無')
-        print(f'摘述模型載入後剩餘 VRAM：{remain:.1f} GiB；{note}' if remain is not None else note)
-        print('[/摘述環境與資源]')
-        目標, 上限, 短文 = self.摘述規格(文字)
-        system = ('你是繁體中文高保真摘述器。依原文長度控制篇幅，短文只用一段自然文字，不列標題、'
-                  '分類、清單、無資料項目或結論。長文才按主題分節。保留重要人物、日期、數字、'
-                  '因果、決策、限制及待辦事項，刪除重複，不加入原文沒有的推論。'
-                  '將報導中的看法保留為看法，不把承壓改寫成已下跌。只輸出摘述正文。')
-        # 避免長篇資料超出上下文，依估算 token 分段。
-        每段 = max(128, int((self.上下文-self.安全緩衝-256)*.45))
-        段落, 目前 = [], ''
-        for 行 in 文字.splitlines(keepends=True):
-            while 行:
-                if self.估算tokens(目前+行) <= 每段:
-                    目前 += 行; break
-                if 目前:
-                    段落.append(目前); 目前 = ''; continue
-                lo, hi = 1, len(行)
-                while lo < hi:
-                    mid = (lo+hi+1)//2
-                    if self.估算tokens(行[:mid]) <= 每段: lo = mid
-                    else: hi = mid-1
-                段落.append(行[:lo]); 行 = 行[lo:]
-        if 目前: 段落.append(目前)
-        結果 = []
-        for i, 段 in enumerate(段落, 1):
-            分段目標, 分段上限, 分段短文 = self.摘述規格(段)
-            訊息 = [{'role':'system','content':system},
-                    {'role':'user','content':f'請以約{分段目標}個中文字摘述以下資料；務必忠於原文：\n'+段}]
-            估計 = sum(self.估算tokens(m['content'])+16 for m in 訊息)+64
-            可用 = max(128, self.上下文-估計-self.安全緩衝)
-            輸出 = min(可用, 分段上限)
-            print(f'[摘述 {i}/{len(段落)}] 上下文：{self.上下文}；估計輸入：{估計}；目標：約{分段目標}中文字；最大輸出：{輸出} tokens')
-            回應 = self.呼叫模型(訊息, 工具=False, 輸出上限=輸出, 模型=self.摘述靈, 思考=False)
-            正文 = (回應.get('message',{}).get('content') or '').strip()
-            if '</think>' in 正文: 正文 = 正文.rsplit('</think>',1)[-1].strip()
-            elif '<think>' in 正文: 正文 = ''
-            if not 正文: 正文 = '[摘述失敗：模型未產生有效正文]'
-            if 回應.get('done_reason') == 'length': print('提醒：本段達到輸出上限，可能未完整結束。')
-            結果.append(正文)
-        return '\n\n'.join(結果)
-
-    def 摘述歷史(self):
-        return self.摘述(list(self.訊息))
 
     def 想(self):
         """呼叫本地 LLM。"""
@@ -390,8 +378,149 @@ class 偶:
         return '已達最大 ReAct 步數，任務尚未完成。'
 
 
+class 摘述者(偶):
+    """獨立摘述，不使用工具及對話歷史。"""
+
+    def __init__(self, 靈='qwen3:4b-instruct'):
+        super().__init__(靈=靈)
+        self.工具 = {}
+        self.工具規格 = []
+        self.訊息 = []
+
+    def 摘述規格(self, 文字):
+        """依字數分級，回傳目標中文字數、輸出 Token 上限、短文模式。"""
+        字數 = len(文字.strip())
+        if 字數 <= 200:
+            比例, 最少, 最多, 短文 = .60, 35, 140, True
+        elif 字數 <= 1000:
+            比例, 最少, 最多, 短文 = .40, 80, 500, False
+        elif 字數 <= 5000:
+            比例, 最少, 最多, 短文 = .28, 200, 1500, False
+        else:
+            比例, 最少, 最多, 短文 = .20, 500, 4000, False
+        目標 = min(最多, max(最少, round(字數*比例)))
+        # 目標字數不是硬性截斷；token 上限保留中文分詞及標點餘量。
+        限制 = min(2048, max(128, int(目標*1.7)+48))
+        if 短文: 限制 = min(256, 限制)
+        return 目標, 限制, 短文
+
+    def 摘述(self, 內容):
+        """獨立摘述，與對話歷史隔離，不使用工具。"""
+        if isinstance(內容, list):
+            文字 = '\n'.join(f"[{m.get('role', '未知')}] {m.get('content', '')}"
+                          for m in 內容 if isinstance(m, dict))
+        elif isinstance(內容, str): 文字 = 內容
+        else: raise TypeError('摘述內容須為字串或訊息列表')
+        if not 文字.strip(): return '沒有可摘述的內容。'
+        names = {m.get('name') or m.get('model') for m in self.模型清單()}
+        if self.靈 not in names:
+            return f'請先安裝摘述模型：ollama pull {self.靈}。不自動退回思考模型。'
+        print('\n[摘述環境與資源]')
+        self.檢視環境(啟動=self.模型上限 is None)
+        _, vram = self.取資源()
+        remain, _, _, note = self.估算載入後顯存(vram, self.靈)
+        print(f'摘述模型：{self.靈}；think=False；tools=無')
+        print(f'摘述模型載入後剩餘 VRAM：{remain:.1f} GiB；{note}' if remain is not None else note)
+        print('[/摘述環境與資源]')
+        目標, 上限, 短文 = self.摘述規格(文字)
+        system = ('你是繁體中文高保真摘述器。依原文長度控制篇幅，短文只用一段自然文字，不列標題、'
+                  '分類、清單、無資料項目或結論。長文才按主題分節。保留重要人物、日期、數字、'
+                  '因果、決策、限制及待辦事項，刪除重複，不加入原文沒有的推論。'
+                  '將報導中的看法保留為看法，不把承壓改寫成已下跌。只輸出摘述正文。')
+        # 避免長篇資料超出上下文，依估算 token 分段。
+        每段 = max(128, int((self.上下文-self.安全緩衝-256)*.45))
+        段落, 目前 = [], ''
+        for 行 in 文字.splitlines(keepends=True):
+            while 行:
+                if self.估算tokens(目前+行) <= 每段:
+                    目前 += 行; break
+                if 目前:
+                    段落.append(目前); 目前 = ''; continue
+                lo, hi = 1, len(行)
+                while lo < hi:
+                    mid = (lo+hi+1)//2
+                    if self.估算tokens(行[:mid]) <= 每段: lo = mid
+                    else: hi = mid-1
+                段落.append(行[:lo]); 行 = 行[lo:]
+        if 目前: 段落.append(目前)
+        結果 = []
+        for i, 段 in enumerate(段落, 1):
+            分段目標, 分段上限, 分段短文 = self.摘述規格(段)
+            訊息 = [{'role':'system','content':system},
+                    {'role':'user','content':f'請以約{分段目標}個中文字摘述以下資料；務必忠於原文：\n'+段}]
+            估計 = sum(self.估算tokens(m['content'])+16 for m in 訊息)+64
+            可用 = max(128, self.上下文-估計-self.安全緩衝)
+            輸出 = min(可用, 分段上限)
+            print(f'[摘述 {i}/{len(段落)}] 上下文：{self.上下文}；估計輸入：{估計}；目標：約{分段目標}中文字；最大輸出：{輸出} tokens')
+            回應 = self.呼叫模型(訊息, 工具=False, 輸出上限=輸出, 模型=self.靈, 思考=False)
+            正文 = (回應.get('message',{}).get('content') or '').strip()
+            if '</think>' in 正文: 正文 = 正文.rsplit('</think>',1)[-1].strip()
+            elif '<think>' in 正文: 正文 = ''
+            if not 正文: 正文 = '[摘述失敗：模型未產生有效正文]'
+            if 回應.get('done_reason') == 'length': print('提醒：本段達到輸出上限，可能未完整結束。')
+            結果.append(正文)
+        return '\n\n'.join(結果)
+
+    def 摘述歷史(self, 訊息):
+        """只摘述傳入的歷史副本。"""
+        return self.摘述(list(訊息))
+
+
+class 日文教師(偶):
+    """每題獨立分析日語，使用繁體中文解釋；不累積訊息或呼叫工具。"""
+
+    def __init__(self, 靈='qwen3:4b-instruct'):
+        super().__init__(靈=靈)
+        self.工具 = {}
+        self.工具規格 = []
+        self.訊息 = []
+
+    def 問(self, 題: str) -> str:
+        """僅將固定教師指令與當次題目傳給 Ollama，不修改 self.訊息。"""
+        if not isinstance(題, str):
+            raise TypeError('日文問題必須是字串')
+        if not 題.strip():
+            return '請輸入要解析的日文句子或文法問題。'
+        self.檢視環境(啟動=self.模型上限 is None)
+        系統 = (
+            '你是專門為繁體中文使用者講解日語文法的教師。只針對當次問題回答，'
+            '不參考任何過去對話。請用繁體中文，保留日文原句。'
+            '收到日文句子時，依需要提供：一、自然且忠實的中文翻譯；'
+            '二、關鍵句型、助詞、動詞活用與接續；'
+            '三、重要單字的讀音與詞性；四、語氣、敬語及書面語差異；'
+            '五、必要時提供一至兩個日文例句與中文翻譯。'
+            '遇到文語、舊式日文或古典日語時，說明與現代日語的差異。'
+            '不確定的解釋要明確說明，不虛構語源或文法規則。'
+            '優先解答使用者實際問到的部分，不必每次硬列所有項目。'
+            '直接以純文字回答，不要有 markdown 標記，不輸出思考過程'
+        )
+        訊息 = [
+            {'role': 'system', 'content': 系統},
+            {'role': 'user', 'content': 題.strip()},
+        ]
+        估量 = sum(self.估算tokens(m['content']) + 16 for m in 訊息) + 64
+        可用 = self.上下文 - 估量 - self.安全緩衝
+        if 可用 < 128:
+            return '本次日文問題超過估計上下文容量，請縮短後重試。'
+        回應 = self.呼叫模型(
+            訊息, 工具=False, 思考=False,
+            輸出上限=min(self.輸出上限, 可用), 模型=self.靈,
+        )
+        正文 = (回應.get('message', {}).get('content') or '').strip()
+        if '</think>' in 正文:
+            正文 = 正文.rsplit('</think>', 1)[-1].strip()
+        elif '<think>' in 正文:
+            正文 = ''
+        if not 正文:
+            return '模型未產生有效的日語文法解說。'
+        if 回應.get('done_reason') == 'length':
+            print('提醒：日文解說達到輸出上限，可能尚未完整結束。')
+        return 正文
+
 if __name__ == '__main__':
     偶人 = 偶()
+    摘述人 = None
+    教師 = None
     偶人.檢視環境(啟動=True)
 
     while True:
@@ -404,7 +533,9 @@ if __name__ == '__main__':
             偶人.檢視環境()
             continue
         if 題 == '摘述歷史':
-            print('摘述：', 偶人.摘述歷史())
+            if 摘述人 is None:
+                摘述人 = 摘述者()
+            print('摘述：', 摘述人.摘述歷史(偶人.訊息))
             continue
         if 題 == '摘述':
             print('貼上多行文字，單獨輸入「結束」開始摘述。')
@@ -414,7 +545,24 @@ if __name__ == '__main__':
                 except (EOFError, KeyboardInterrupt): break
                 if line == '結束': break
                 lines.append(line)
-            print('摘述：', 偶人.摘述('\n'.join(lines)))
+            if 摘述人 is None:
+                摘述人 = 摘述者()
+            print('摘述：', 摘述人.摘述('\n'.join(lines)))
+            continue
+        if 題 == '日文':
+            if 教師 is None:
+                教師 = 日文教師()
+            try:
+                日文題 = input('日文：').strip()
+            except (EOFError, KeyboardInterrupt):
+                break
+            if 日文題:
+                print('解說：', 教師.問(日文題))
+            continue
+        if 題.startswith('日文 '):
+            if 教師 is None:
+                教師 = 日文教師()
+            print('解說：', 教師.問(題[3:]))
             continue
         if 題.lower() in ('exit', 'quit'):
             break

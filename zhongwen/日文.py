@@ -7,10 +7,10 @@ import time
 import os
 import sqlite3
 import tempfile
-
 import importlib
 import subprocess
 import sys
+import functools
 
 def _jaconv():
     return importlib.import_module("jaconv")
@@ -189,10 +189,24 @@ def 查日文詞義(詞彙: str, 假名: str = "", 資料庫=None) -> str:
                     results.append(meaning)
     return "; ".join(results[:8]) if results else "Dictionary entry not found"
 
+@functools.cache
+def 召日文教師():
+    from zhongwen.偶 import 日文教師
+    return 日文教師()
 
-def 查游標日文詞(文字: str, 位置: int) -> dict:
-    """位置為 Python 字元索引（不是 UTF-8 位元組索引）。"""
+def _查游標日文詞(文字: str, 位置: int) -> dict:
+    """
+    一、如有顯卡則傳回整行文法解說，無則傳回日文詞。
+    二、位置係 Python 字元索引，非 UTF-8 位元組索引。
+    """
     from sudachipy import tokenizer
+    from zhongwen.偶 import 是否有顯示卡
+    教師 = 召日文教師()
+    if 是否有顯示卡():
+        r = 教師.問(文字)
+        return {"詞彙": r, "原形": "", "假名": "",
+                "詞性": "",
+                "字義": ""}
     if not 0 <= 位置 < len(文字):
         return {}
     for 詞 in _分詞器().tokenize(文字, tokenizer.Tokenizer.SplitMode.C):
@@ -203,6 +217,26 @@ def 查游標日文詞(文字: str, 位置: int) -> dict:
                     "詞性": 詞.part_of_speech()[0],
                     "字義": 查日文詞義(原形, 假名)}
     return {}
+
+def 查游標日文詞(文字: str, 位置: int) -> dict:
+    import traceback
+    from pathlib import Path
+
+    try:
+        return _查游標日文詞(文字, 位置)
+
+    except Exception:
+        錯誤 = traceback.format_exc()
+
+        紀錄檔 = Path.home() / "vim_japanese_error.log"
+
+        with 紀錄檔.open("a", encoding="utf-8") as f:
+            f.write("\n========== 日文查詢錯誤 ==========\n")
+            f.write(f"文字：{文字!r}\n")
+            f.write(f"位置：{位置!r}\n")
+            f.write(錯誤)
+
+        raise
 
 
 if __name__ == "__main__":
@@ -222,3 +256,4 @@ if __name__ == "__main__":
         print(f"{args.word}【{取假名(args.word)}】\n{查日文詞義(args.word, args.reading)}")
     if not args.setup and not args.source and not args.word:
         parser.print_help()
+    r = 查游標日文詞('科学・宗教などときわめて幅の広い方であって、', 0)
