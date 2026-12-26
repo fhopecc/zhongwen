@@ -1,6 +1,9 @@
 import ast
 import json
 import operator
+import subprocess
+import time
+import unicodedata
 import urllib.request
 
 
@@ -9,6 +12,13 @@ class 偶:
         self.靈 = 靈
         self.網址 = 'http://localhost:11434/api/chat'
         self.步數 = 6
+        self.摘述靈 = 'qwen3:4b-instruct'
+        self.上下文 = 4096
+        self.輸出上限 = 512
+        self.安全緩衝 = 256
+        self.模型上限 = None
+        self.最近速度 = None
+        self.上次調整 = 0
 
         self.工具 = {
             '計算': self.計算,
@@ -46,27 +56,222 @@ class 偶:
             }
         ]
 
+    def 取Ollama(self, 路徑, 資料=None):
+        req = urllib.request.Request('http://localhost:11434/api/' + 路徑,
+            data=json.dumps(資料).encode('utf-8') if 資料 is not None else None,
+            headers={'Content-Type': 'application/json'})
+        with urllib.request.urlopen(req, timeout=10) as 回應:
+            return json.load(回應)
+
+    def 模型清單(self):
+        try:
+            return self.取Ollama('tags').get('models', [])
+        except (OSError, ValueError):
+            return []
+
+    def 取資源(self):
+        ram = vram = None
+        try:
+            import psutil
+            ram = psutil.virtual_memory().available / 1024**3
+        except (ImportError, OSError):
+            pass
+        try:
+            p = subprocess.run(['nvidia-smi', '--query-gpu=memory.free',
+                '--format=csv,noheader,nounits'], capture_output=True,
+                text=True, timeout=5, check=True)
+            nums = [int(x.strip()) for x in p.stdout.splitlines() if x.strip().isdigit()]
+            if nums:
+                vram = max(nums) / 1024
+        except (OSError, subprocess.SubprocessError, ValueError):
+            pass
+        return ram, vram
+
+    def 估算載入後顯存(self, free, model=None):
+        if free is None:
+            return None, False, None, '顯存未知'
+        model = model or self.靈
+        try:
+            for m in self.取Ollama('ps').get('models', []):
+                if (m.get('name') or m.get('model')) == model:
+                    used = m.get('size_vram', 0) / 1024**3
+                    return free, True, used, '已載入，目前剩餘為實測'
+        except (OSError, ValueError, TypeError):
+            pass
+        for m in self.模型清單():
+            if (m.get('name') or m.get('model')) == model:
+                size = m.get('size', 0) / 1024**3
+                return max(0, free-size-.5), False, size, '未載入，依檔案大小加0.5 GiB粗估'
+        return None, False, None, '模型未安裝或大小未知'
+
+    def 取模型上限(self):
+        try:
+            info = self.取Ollama('show', {'model': self.靈}).get('model_info', {})
+            values = [v for k, v in info.items() if k.endswith('.context_length')
+                      and isinstance(v, int) and v > 0]
+            self.模型上限 = min(values) if values else None
+        except (OSError, ValueError):
+            self.模型上限 = None
+
+    def 估算tokens(self, 文字):
+        return max(1, sum(2 if unicodedata.east_asian_width(c) in ('W', 'F')
+                          else 1 if not c.isspace() else 0 for c in 文字)//2 + 1)
+
+    def 輸入估量(self):
+        return (sum(self.估算tokens(json.dumps(m, ensure_ascii=False))+8 for m in self.訊息)
+                + self.估算tokens(json.dumps(self.工具規格, ensure_ascii=False)) + 64)
+
+    def 檢查輸入空間(self):
+        預算 = max(0, self.上下文-self.輸出上限-self.安全緩衝)
+        已用 = self.輸入估量()
+        print(f'輸入預算：{預算} tokens；已用：約 {已用}；剩餘：約 {max(0, 預算-已用)}；使用率：約 {已用/預算*100 if 預算 else 100:.1f}%')
+        return max(0, 預算-已用)
+
+    def 修剪歷史(self):
+        預算 = self.上下文-self.輸出上限-self.安全緩衝
+        while self.輸入估量() > 預算:
+            users = [i for i, m in enumerate(self.訊息) if m.get('role') == 'user']
+            if len(users) < 2:
+                break
+            del self.訊息[1:users[1]]
+            print('已移除最舊一輪對話。')
+
+    def 速率體驗(self, 速度):
+        if not 速度: return '尚未測量'
+        if 速度 < 5: return '非常緩慢'
+        if 速度 < 10: return '緩慢'
+        if 速度 < 20: return '尚可'
+        if 速度 < 40: return '流暢'
+        return '非常流暢'
+
+    def 檢視環境(self, 啟動=False):
+        if 啟動:
+            self.取模型上限()
+        ram, vram = self.取資源()
+        remain, loaded, used, note = self.估算載入後顯存(vram)
+        effective = vram+(used or 0) if loaded and vram is not None else vram
+        candidate = 4096
+        if ram is not None:
+            if ram < 3: candidate = 2048
+            elif ram >= 8 and effective is not None and effective >= 3: candidate = 8192
+            elif ram >= 12 and effective is None: candidate = 8192
+        if self.模型上限: candidate = min(candidate, self.模型上限)
+        output = 1024 if candidate >= 8192 else 512
+        if self.最近速度 is not None and self.最近速度 < 8: output = min(output, 384)
+        if 啟動 or candidate < self.上下文 or time.monotonic()-self.上次調整 > 60:
+            self.上下文, self.輸出上限 = candidate, output
+            self.上次調整 = time.monotonic()
+        else:
+            self.輸出上限 = min(self.輸出上限, output)
+        if 啟動: print(f'對話模型：{self.靈}；模型上下文上限：{self.模型上限 or "未知"}')
+        print(f'可用 RAM：{ram:.1f} GiB' if ram is not None else '可用 RAM：未知')
+        print(f'目前可用 VRAM：{vram:.1f} GiB' if vram is not None else '目前可用 VRAM：未知')
+        print(f'模型載入後剩餘 VRAM：{remain:.1f} GiB；{note}' if remain is not None else note)
+        print(f'動態 num_ctx：{self.上下文}；num_predict：{self.輸出上限}')
+        if self.最近速度:
+            print(f'最近生成速度：{self.最近速度:.1f} tokens/秒；體驗感：{self.速率體驗(self.最近速度)}')
+        self.檢查輸入空間()
+
+    def 呼叫模型(self, 訊息, 工具=True, 輸出上限=None, 模型=None, 思考=True):
+        data = {'model': 模型 or self.靈, 'messages': 訊息, 'stream': False,
+                'think': 思考, 'options': {'num_ctx': self.上下文,
+                'num_predict': 輸出上限 if 輸出上限 is not None else self.輸出上限}}
+        if 工具: data['tools'] = self.工具規格
+        req = urllib.request.Request(self.網址,
+            data=json.dumps(data, ensure_ascii=False).encode('utf-8'),
+            headers={'Content-Type': 'application/json'})
+        with urllib.request.urlopen(req, timeout=600) as r:
+            result = json.load(r)
+        p, e = result.get('prompt_eval_count', 0), result.get('eval_count', 0)
+        pd, ed = result.get('prompt_eval_duration', 0), result.get('eval_duration', 0)
+        if e and ed: self.最近速度 = e*1e9/ed
+        print(f'實際輸入：{p} tokens；實際輸出：{e} tokens；完成原因：{result.get("done_reason", "未知")}')
+        if p and pd: print(f'提示處理速度：{p*1e9/pd:.1f} tokens/秒')
+        if self.最近速度: print(f'生成速度：{self.最近速度:.1f} tokens/秒；體驗感：{self.速率體驗(self.最近速度)}')
+        if result.get('total_duration'): print(f'總耗時：{result["total_duration"]/1e9:.1f} 秒')
+        return result
+
+    def 摘述規格(self, 文字):
+        """依字數分級，回傳目標中文字數、輸出 Token 上限、短文模式。"""
+        字數 = len(文字.strip())
+        if 字數 <= 200:
+            比例, 最少, 最多, 短文 = .60, 35, 140, True
+        elif 字數 <= 1000:
+            比例, 最少, 最多, 短文 = .40, 80, 500, False
+        elif 字數 <= 5000:
+            比例, 最少, 最多, 短文 = .28, 200, 1500, False
+        else:
+            比例, 最少, 最多, 短文 = .20, 500, 4000, False
+        目標 = min(最多, max(最少, round(字數*比例)))
+        # 目標字數不是硬性截斷；token 上限保留中文分詞及標點餘量。
+        限制 = min(2048, max(128, int(目標*1.7)+48))
+        if 短文: 限制 = min(256, 限制)
+        return 目標, 限制, 短文
+
+    def 摘述(self, 內容):
+        """獨立摘述，與對話歷史隔離，不使用工具。"""
+        if isinstance(內容, list):
+            文字 = '\n'.join(f"[{m.get('role', '未知')}] {m.get('content', '')}"
+                          for m in 內容 if isinstance(m, dict))
+        elif isinstance(內容, str): 文字 = 內容
+        else: raise TypeError('摘述內容須為字串或訊息列表')
+        if not 文字.strip(): return '沒有可摘述的內容。'
+        names = {m.get('name') or m.get('model') for m in self.模型清單()}
+        if self.摘述靈 not in names:
+            return f'請先安裝摘述模型：ollama pull {self.摘述靈}。不自動退回思考模型。'
+        print('\n[摘述環境與資源]')
+        self.檢視環境()
+        _, vram = self.取資源()
+        remain, _, _, note = self.估算載入後顯存(vram, self.摘述靈)
+        print(f'摘述模型：{self.摘述靈}；think=False；tools=無')
+        print(f'摘述模型載入後剩餘 VRAM：{remain:.1f} GiB；{note}' if remain is not None else note)
+        print('[/摘述環境與資源]')
+        目標, 上限, 短文 = self.摘述規格(文字)
+        system = ('你是繁體中文高保真摘述器。依原文長度控制篇幅，短文只用一段自然文字，不列標題、'
+                  '分類、清單、無資料項目或結論。長文才按主題分節。保留重要人物、日期、數字、'
+                  '因果、決策、限制及待辦事項，刪除重複，不加入原文沒有的推論。'
+                  '將報導中的看法保留為看法，不把承壓改寫成已下跌。只輸出摘述正文。')
+        # 避免長篇資料超出上下文，依估算 token 分段。
+        每段 = max(128, int((self.上下文-self.安全緩衝-256)*.45))
+        段落, 目前 = [], ''
+        for 行 in 文字.splitlines(keepends=True):
+            while 行:
+                if self.估算tokens(目前+行) <= 每段:
+                    目前 += 行; break
+                if 目前:
+                    段落.append(目前); 目前 = ''; continue
+                lo, hi = 1, len(行)
+                while lo < hi:
+                    mid = (lo+hi+1)//2
+                    if self.估算tokens(行[:mid]) <= 每段: lo = mid
+                    else: hi = mid-1
+                段落.append(行[:lo]); 行 = 行[lo:]
+        if 目前: 段落.append(目前)
+        結果 = []
+        for i, 段 in enumerate(段落, 1):
+            分段目標, 分段上限, 分段短文 = self.摘述規格(段)
+            訊息 = [{'role':'system','content':system},
+                    {'role':'user','content':f'請以約{分段目標}個中文字摘述以下資料；務必忠於原文：\n'+段}]
+            估計 = sum(self.估算tokens(m['content'])+16 for m in 訊息)+64
+            可用 = max(128, self.上下文-估計-self.安全緩衝)
+            輸出 = min(可用, 分段上限)
+            print(f'[摘述 {i}/{len(段落)}] 上下文：{self.上下文}；估計輸入：{估計}；目標：約{分段目標}中文字；最大輸出：{輸出} tokens')
+            回應 = self.呼叫模型(訊息, 工具=False, 輸出上限=輸出, 模型=self.摘述靈, 思考=False)
+            正文 = (回應.get('message',{}).get('content') or '').strip()
+            if '</think>' in 正文: 正文 = 正文.rsplit('</think>',1)[-1].strip()
+            elif '<think>' in 正文: 正文 = ''
+            if not 正文: 正文 = '[摘述失敗：模型未產生有效正文]'
+            if 回應.get('done_reason') == 'length': print('提醒：本段達到輸出上限，可能未完整結束。')
+            結果.append(正文)
+        return '\n\n'.join(結果)
+
+    def 摘述歷史(self):
+        return self.摘述(list(self.訊息))
+
     def 想(self):
         """呼叫本地 LLM。"""
 
-        資料 = {
-            'model': self.靈,
-            'messages': self.訊息,
-            'tools': self.工具規格,
-            'stream': False,
-            'options': {
-                'num_ctx': 4096
-            }
-        }
-
-        請求 = urllib.request.Request(
-            self.網址,
-            data=json.dumps(資料).encode('utf-8'),
-            headers={'Content-Type': 'application/json'}
-        )
-
-        with urllib.request.urlopen(請求, timeout=180) as 回應:
-            return json.load(回應)['message']
+        return self.呼叫模型(self.訊息, 工具=True, 思考=True)['message']
 
     def 查(self, 名稱, 參數):
         """執行 LLM 指定的工具。"""
@@ -154,7 +359,13 @@ class 偶:
             'content': 題
         })
 
+        self.檢視環境()
+        self.修剪歷史()
+        if self.輸入估量() > self.上下文-self.輸出上限-self.安全緩衝:
+            self.訊息.pop()
+            return '本次問題超過估計輸入預算，請縮短後重試。'
         for _ in range(self.步數):
+            self.修剪歷史()
             回應 = self.想()
             self.訊息.append(回應)
 
@@ -181,6 +392,7 @@ class 偶:
 
 if __name__ == '__main__':
     偶人 = 偶()
+    偶人.檢視環境(啟動=True)
 
     while True:
         try:
@@ -188,6 +400,22 @@ if __name__ == '__main__':
         except (EOFError, KeyboardInterrupt):
             break
 
+        if 題.lower() in ('env', '環境'):
+            偶人.檢視環境()
+            continue
+        if 題 == '摘述歷史':
+            print('摘述：', 偶人.摘述歷史())
+            continue
+        if 題 == '摘述':
+            print('貼上多行文字，單獨輸入「結束」開始摘述。')
+            lines = []
+            while True:
+                try: line = input()
+                except (EOFError, KeyboardInterrupt): break
+                if line == '結束': break
+                lines.append(line)
+            print('摘述：', 偶人.摘述('\n'.join(lines)))
+            continue
         if 題.lower() in ('exit', 'quit'):
             break
 
