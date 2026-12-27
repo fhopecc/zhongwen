@@ -6,6 +6,18 @@ import time
 import unicodedata
 import urllib.request
 from functools import lru_cache
+import logging
+import os
+from pathlib import Path
+logger = logging.getLogger('偶')
+logger.setLevel(logging.INFO)
+logger.propagate = False
+if not any(isinstance(h, logging.FileHandler) for h in logger.handlers):
+    日誌目錄 = Path(os.environ.get('TEMP') or os.environ.get('TMP') or '/tmp')
+    日誌目錄.mkdir(parents=True, exist_ok=True)
+    處理器 = logging.FileHandler(日誌目錄 / '偶.log', encoding='utf-8')
+    處理器.setFormatter(logging.Formatter('%(asctime)s %(levelname)s %(message)s'))
+    logger.addHandler(處理器)
 
 @lru_cache(maxsize=1)
 def 是否有顯示卡() -> bool:
@@ -38,6 +50,10 @@ class 偶:
         self.模型上限 = None
         self.最近速度 = None
         self.上次調整 = 0
+        self.顯存 = None
+        self.可用顯存 = None
+        self.內存 = None
+        self.可用內存 = None
 
         self.工具 = {
             '計算': self.計算,
@@ -89,69 +105,38 @@ class 偶:
             return []
 
     def 取資源(self):
-        """傳回可用 RAM、VRAM，單位 GiB。"""
-        import os
+        """只在初始化時查詢 RAM/VRAM，回傳 (總 RAM, 可用 RAM, 總 VRAM, 可用 VRAM)，單位 GiB。"""
         import shutil
-        import subprocess
-        from pathlib import Path
-
-        ram = vram = None
-
+        內存 = 可用內存 = 顯存 = 可用顯存 = None
         try:
             import psutil
-            ram = psutil.virtual_memory().available / 1024**3
-        except (ImportError, OSError):
-            pass
-
-        # 優先從 PATH 尋找
-        nvidia_smi = shutil.which("nvidia-smi")
-
-        # Windows NVIDIA 常見安裝位置
-        if not nvidia_smi:
-            candidates = [
-                Path(os.environ.get("ProgramW6432", "C:/Program Files"))
-                / "NVIDIA Corporation/NVSMI/nvidia-smi.exe",
-
-                Path(os.environ.get("SystemRoot", "C:/Windows"))
-                / "System32/nvidia-smi.exe",
-            ]
-
-            nvidia_smi = next(
-                (str(p) for p in candidates if p.is_file()),
-                None
-            )
-
-        if not nvidia_smi:
-            print("找不到 nvidia-smi.exe")
-            return ram, None
-
-        try:
-            p = subprocess.run(
-                [
-                    nvidia_smi,
-                    "--query-gpu=memory.free",
-                    "--format=csv,noheader,nounits",
-                ],
-                capture_output=True,
-                text=True,
-                timeout=5,
-                check=True,
-            )
-
-            nums = [
-                int(x.strip())
-                for x in p.stdout.splitlines()
-                if x.strip().isdigit()
-            ]
-
-            if nums:
-                vram = max(nums) / 1024
-
-        except (OSError, subprocess.SubprocessError, ValueError) as e:
-            print(f"查詢 NVIDIA VRAM 失敗：{e}")
-
-        return ram, vram
-
+            資料 = psutil.virtual_memory()
+            內存, 可用內存 = 資料.total / 1024**3, 資料.available / 1024**3
+        except (ImportError, OSError) as e:
+            logger.info('RAM 查詢失敗：%s', e)
+        執行檔 = shutil.which('nvidia-smi')
+        if not 執行檔:
+            候選 = [Path(os.environ.get('ProgramW6432', 'C:/Program Files')) / 'NVIDIA Corporation/NVSMI/nvidia-smi.exe',
+                    Path(os.environ.get('SystemRoot', 'C:/Windows')) / 'System32/nvidia-smi.exe']
+            執行檔 = next((str(x) for x in 候選 if x.is_file()), None)
+        if 執行檔:
+            try:
+                p = subprocess.run([執行檔, '--query-gpu=memory.total,memory.free',
+                                    '--format=csv,noheader,nounits'], capture_output=True,
+                                   text=True, timeout=5, check=True)
+                卡片 = []
+                for 行 in p.stdout.splitlines():
+                    欄 = [x.strip() for x in 行.split(',')]
+                    if len(欄) == 2 and all(x.isdigit() for x in 欄):
+                        卡片.append((int(欄[0]), int(欄[1])))
+                if 卡片:
+                    總, 空 = max(卡片, key=lambda x: x[1])
+                    顯存, 可用顯存 = 總 / 1024, 空 / 1024
+            except (OSError, subprocess.SubprocessError, ValueError) as e:
+                logger.info('查詢 NVIDIA VRAM 失敗：%s', e)
+        else:
+            logger.info('查無 nvidia-smi.exe')
+        return 內存, 可用內存, 顯存, 可用顯存
     def 估算載入後顯存(self, free, model=None):
         if free is None:
             return None, False, None, '顯存未知'
@@ -187,11 +172,13 @@ class 偶:
                 + self.估算tokens(json.dumps(self.工具規格, ensure_ascii=False)) + 64)
 
     def 檢查輸入空間(self):
-        預算 = max(0, self.上下文-self.輸出上限-self.安全緩衝)
         已用 = self.輸入估量()
-        print(f'輸入預算：{預算} tokens；已用：約 {已用}；剩餘：約 {max(0, 預算-已用)}；使用率：約 {已用/預算*100 if 預算 else 100:.1f}%')
-        return max(0, 預算-已用)
-
+        可用上下文 = max(0, self.上下文 - self.安全緩衝 - 已用)
+        可用輸出 = min(self.輸出上限, 可用上下文)
+        logger.info('上下文上限：%d tokens；估計已用輸入：%d tokens；可用上下文長度：%d tokens；可用輸出長度：%d tokens；生成速度：%s',
+                    self.上下文, 已用, 可用上下文, 可用輸出,
+                    f'{self.最近速度:.1f} tokens/秒（{self.速率體驗(self.最近速度)}）' if self.最近速度 is not None else '尚未實測')
+        return max(0, self.上下文 - self.輸出上限 - self.安全緩衝 - 已用)
     def 修剪歷史(self):
         預算 = self.上下文-self.輸出上限-self.安全緩衝
         while self.輸入估量() > 預算:
@@ -199,7 +186,7 @@ class 偶:
             if len(users) < 2:
                 break
             del self.訊息[1:users[1]]
-            print('已移除最舊一輪對話。')
+            logger.info('已移除最舊一輪對話。')
 
     def 速率體驗(self, 速度):
         if not 速度: return '尚未測量'
@@ -210,33 +197,27 @@ class 偶:
         return '非常流暢'
 
     def 檢視環境(self, 啟動=False):
+        """初始化時檢測硬體；後續僅依訊息歷史計算剩餘預算。"""
         if 啟動:
             self.取模型上限()
-        ram, vram = self.取資源()
-        remain, loaded, used, note = self.估算載入後顯存(vram)
-        effective = vram+(used or 0) if loaded and vram is not None else vram
-        candidate = 4096
-        if ram is not None:
-            if ram < 3: candidate = 2048
-            elif ram >= 8 and effective is not None and effective >= 3: candidate = 8192
-            elif ram >= 12 and effective is None: candidate = 8192
-        if self.模型上限: candidate = min(candidate, self.模型上限)
-        output = 1024 if candidate >= 8192 else 512
-        if self.最近速度 is not None and self.最近速度 < 8: output = min(output, 384)
-        if 啟動 or candidate < self.上下文 or time.monotonic()-self.上次調整 > 60:
-            self.上下文, self.輸出上限 = candidate, output
-            self.上次調整 = time.monotonic()
-        else:
-            self.輸出上限 = min(self.輸出上限, output)
-        if 啟動: print(f'對話模型：{self.靈}；模型上下文上限：{self.模型上限 or "未知"}')
-        print(f'可用 RAM：{ram:.1f} GiB' if ram is not None else '可用 RAM：未知')
-        print(f'目前可用 VRAM：{vram:.1f} GiB' if vram is not None else '目前可用 VRAM：未知')
-        print(f'模型載入後剩餘 VRAM：{remain:.1f} GiB；{note}' if remain is not None else note)
-        print(f'動態 num_ctx：{self.上下文}；num_predict：{self.輸出上限}')
-        if self.最近速度:
-            print(f'最近生成速度：{self.最近速度:.1f} tokens/秒；體驗感：{self.速率體驗(self.最近速度)}')
+            self.內存, self.可用內存, self.顯存, self.可用顯存 = self.取資源()
+            remain, loaded, used, note = self.估算載入後顯存(self.可用顯存)
+            effective = self.可用顯存 + (used or 0) if loaded and self.可用顯存 is not None else self.可用顯存
+            candidate = 4096
+            if self.可用內存 is not None:
+                if self.可用內存 < 3: candidate = 2048
+                elif self.可用內存 >= 8 and effective is not None and effective >= 3: candidate = 8192
+                elif self.可用內存 >= 12 and effective is None: candidate = 8192
+            if self.模型上限: candidate = min(candidate, self.模型上限)
+            self.上下文 = candidate
+            self.輸出上限 = 1024 if candidate >= 8192 else 512
+            def 格式(x): return f'{x:.2f} GiB' if x is not None else '未知'
+            logger.info('模型：%s；模型宣告上下文上限：%s', self.靈, self.模型上限 or '未知')
+            logger.info('顯存：%s；可用顯存：%s；內存：%s；可用內存：%s',
+                        格式(self.顯存), 格式(self.可用顯存), 格式(self.內存), 格式(self.可用內存))
+            logger.info('模型載入後估計可用顯存：%s；%s；上下文長度上限：%d tokens；預設輸出上限：%d tokens',
+                        格式(remain), note, self.上下文, self.輸出上限)
         self.檢查輸入空間()
-
     def 呼叫模型(self, 訊息, 工具=True, 輸出上限=None, 模型=None, 思考=True):
         data = {'model': 模型 or self.靈, 'messages': 訊息, 'stream': False,
                 'think': 思考, 'options': {'num_ctx': self.上下文,
@@ -250,10 +231,10 @@ class 偶:
         p, e = result.get('prompt_eval_count', 0), result.get('eval_count', 0)
         pd, ed = result.get('prompt_eval_duration', 0), result.get('eval_duration', 0)
         if e and ed: self.最近速度 = e*1e9/ed
-        print(f'實際輸入：{p} tokens；實際輸出：{e} tokens；完成原因：{result.get("done_reason", "未知")}')
-        if p and pd: print(f'提示處理速度：{p*1e9/pd:.1f} tokens/秒')
-        if self.最近速度: print(f'生成速度：{self.最近速度:.1f} tokens/秒；體驗感：{self.速率體驗(self.最近速度)}')
-        if result.get('total_duration'): print(f'總耗時：{result["total_duration"]/1e9:.1f} 秒')
+        logger.info('實際輸入：%d tokens；實際輸出：%d tokens；完成原因：%s', p, e, result.get('done_reason', '未知'))
+        if p and pd: logger.info('提示處理速度：%.1f tokens/秒', p*1e9/pd)
+        if self.最近速度 is not None: logger.info('生成速度：%.1f tokens/秒；體驗感：%s', self.最近速度, self.速率體驗(self.最近速度))
+        if result.get('total_duration'): logger.info('總耗時：%.1f 秒', result['total_duration']/1e9)
         return result
 
     def 想(self):
@@ -347,8 +328,8 @@ class 偶:
             'content': 題
         })
 
-        self.檢視環境()
         self.修剪歷史()
+        self.檢視環境()
         if self.輸入估量() > self.上下文-self.輸出上限-self.安全緩衝:
             self.訊息.pop()
             return '本次問題超過估計輸入預算，請縮短後重試。'
@@ -415,13 +396,12 @@ class 摘述者(偶):
         names = {m.get('name') or m.get('model') for m in self.模型清單()}
         if self.靈 not in names:
             return f'請先安裝摘述模型：ollama pull {self.靈}。不自動退回思考模型。'
-        print('\n[摘述環境與資源]')
-        self.檢視環境(啟動=self.模型上限 is None)
-        _, vram = self.取資源()
-        remain, _, _, note = self.估算載入後顯存(vram, self.靈)
-        print(f'摘述模型：{self.靈}；think=False；tools=無')
-        print(f'摘述模型載入後剩餘 VRAM：{remain:.1f} GiB；{note}' if remain is not None else note)
-        print('[/摘述環境與資源]')
+        logger.info('[摘述環境與資源]')
+        self.檢視環境()
+        remain, _, _, note = self.估算載入後顯存(self.可用顯存, self.靈)
+        logger.info('摘述模型：%s；think=False；tools=無', self.靈)
+        logger.info('摘述模型載入後剩餘 VRAM：%s；%s', f'{remain:.1f} GiB' if remain is not None else '未知', note)
+        logger.info('[/摘述環境與資源]')
         目標, 上限, 短文 = self.摘述規格(文字)
         system = ('你是繁體中文高保真摘述器。依原文長度控制篇幅，短文只用一段自然文字，不列標題、'
                   '分類、清單、無資料項目或結論。長文才按主題分節。保留重要人物、日期、數字、'
@@ -457,7 +437,7 @@ class 摘述者(偶):
             if '</think>' in 正文: 正文 = 正文.rsplit('</think>',1)[-1].strip()
             elif '<think>' in 正文: 正文 = ''
             if not 正文: 正文 = '[摘述失敗：模型未產生有效正文]'
-            if 回應.get('done_reason') == 'length': print('提醒：本段達到輸出上限，可能未完整結束。')
+            if 回應.get('done_reason') == 'length': logger.info('提醒：本段達到輸出上限，可能未完整結束。')
             結果.append(正文)
         return '\n\n'.join(結果)
 
@@ -481,18 +461,19 @@ class 日文教師(偶):
             raise TypeError('日文問題必須是字串')
         if not 題.strip():
             return '請輸入要解析的日文句子或文法問題。'
-        self.檢視環境(啟動=self.模型上限 is None)
+        self.檢視環境()
         系統 = (
-            '你是專門為繁體中文使用者講解日語文法的教師。只針對當次問題回答，'
-            '不參考任何過去對話。請用繁體中文，保留日文原句。'
-            '收到日文句子時，依需要提供：一、自然且忠實的中文翻譯；'
-            '二、關鍵句型、助詞、動詞活用與接續；'
-            '三、重要單字的讀音與詞性；四、語氣、敬語及書面語差異；'
-            '五、必要時提供一至兩個日文例句與中文翻譯。'
+            '你是日語文法教師，'
+            '請用繁體中文，保留日文原句。'
+            '收到日文句子時，依需要提供：'
+            '一、自然忠實中文翻譯；'
+            '二、助詞、動詞讀音、活用與接續；'
+            '三、重要名詞讀音；'
+            '四、必要時提供一至兩個日文例句與中文翻譯。'
             '遇到文語、舊式日文或古典日語時，說明與現代日語的差異。'
             '不確定的解釋要明確說明，不虛構語源或文法規則。'
             '優先解答使用者實際問到的部分，不必每次硬列所有項目。'
-            '直接以純文字回答，不要有 markdown 標記，不輸出思考過程'
+            '直接以純文字回答，不可使用 markdown 標記'
         )
         訊息 = [
             {'role': 'system', 'content': 系統},
@@ -504,7 +485,8 @@ class 日文教師(偶):
             return '本次日文問題超過估計上下文容量，請縮短後重試。'
         回應 = self.呼叫模型(
             訊息, 工具=False, 思考=False,
-            輸出上限=min(self.輸出上限, 可用), 模型=self.靈,
+            # 輸出上限=min(self.輸出上限, 可用), 模型=self.靈,
+            輸出上限=2048, 模型=self.靈,
         )
         正文 = (回應.get('message', {}).get('content') or '').strip()
         if '</think>' in 正文:
@@ -514,7 +496,7 @@ class 日文教師(偶):
         if not 正文:
             return '模型未產生有效的日語文法解說。'
         if 回應.get('done_reason') == 'length':
-            print('提醒：日文解說達到輸出上限，可能尚未完整結束。')
+            logger.info('提醒：日文解說達到輸出上限，可能尚未完整結束。')
         return 正文
 
 if __name__ == '__main__':
