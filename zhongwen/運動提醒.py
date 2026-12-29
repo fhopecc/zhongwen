@@ -1,8 +1,49 @@
 import tkinter as tk
+import sys
+import winreg
+from pathlib import Path
 from datetime import datetime, timedelta
 from threading import Thread
 from PIL import Image, ImageDraw
 import pystray
+
+
+啟動項名稱 = "運動提醒"
+
+
+def 安裝():
+    """將目前程式加入目前使用者的 Windows 登入啟動項。"""
+    程式路徑 = Path(__file__).resolve()
+    解譯器 = Path(sys.executable).resolve()
+    if 解譯器.name.lower() in ("python.exe", "pythonw.exe"):
+        無視窗解譯器 = 解譯器.with_name("pythonw.exe")
+    else:
+        raise RuntimeError("無法確認 pythonw.exe 路徑，請使用正式安裝的 Python 執行安裝。")
+    if not 無視窗解譯器.is_file():
+        raise FileNotFoundError(f"找不到 {無視窗解譯器}")
+
+    命令 = f'"{無視窗解譯器}" "{程式路徑}"'
+    with winreg.CreateKeyEx(
+        winreg.HKEY_CURRENT_USER,
+        r"Software\Microsoft\Windows\CurrentVersion\Run",
+        0, winreg.KEY_SET_VALUE
+    ) as key:
+        winreg.SetValueEx(key, 啟動項名稱, 0, winreg.REG_SZ, 命令)
+    return 命令
+
+
+def 解除安裝():
+    """移除登入啟動項，不刪除程式。"""
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Run",
+            0, winreg.KEY_SET_VALUE
+        ) as key:
+            winreg.DeleteValue(key, 啟動項名稱)
+        return True
+    except FileNotFoundError:
+        return False
 
 
 class 運動提醒:
@@ -158,4 +199,9 @@ class 運動提醒:
 
 
 if __name__ == "__main__":
-    運動提醒(間隔分鐘=30).執行()
+    if len(sys.argv) > 1 and sys.argv[1] == "--install":
+        print("已設定登入後自動啟動：", 安裝())
+    elif len(sys.argv) > 1 and sys.argv[1] == "--uninstall":
+        print("已移除啟動項" if 解除安裝() else "啟動項原本不存在")
+    else:
+        運動提醒(間隔分鐘=30).執行()
