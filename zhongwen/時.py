@@ -309,17 +309,17 @@ def 取民國年數(日期=None):
     d = 取日期(日期)
     return d.year - 1911
 
-def 取正式民國日期(d=None, 含星期=False):
+def 取正式民國日期(相對日期=None, 含星期=False):
     '格式如：112年7月29日'
     from zhongwen.數 import 取中文數字
     import pandas as pd
-    if not d:
-        d = 今日
-    if isinstance(d, pd.Period):
-        d = d.end_time.normalize()
-    正式民國日期 = 取民國日期(d, "%Y年%M月%D日")
+    if not 相對日期:
+        相對日期 = 今日
+    if isinstance(相對日期, pd.Period):
+        相對日期 = d.end_time.normalize()
+    正式民國日期 = 取民國日期(相對日期, "%Y年%M月%D日")
     if 含星期:
-        正式民國日期 += f'({取中文數字(取日期(d).dayofweek+1).replace("七", "日")})'
+        正式民國日期 += f'({取中文數字(取相對日期(相對日期).dayofweek+1).replace("七", "日")})'
     return 正式民國日期
 
 def 取小寫民國日期(日期, 本年度省略年=True):
