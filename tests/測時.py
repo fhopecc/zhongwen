@@ -15,8 +15,10 @@ class Test(unittest.TestCase):
         from zhongwen.時 import 上月, 上年度
         from pandas import Period
         import pandas as pd
-        y = 取干支紀年('68.7.29')
+        y = 取相對日期('8891')
+        print(y)
         self.assertFalse(True)
+        y = 取干支紀年('68.7.29')
         p = 取期間('115.8')
         print(p)
         t = '全家代付品寄送二手書至讀冊費用45元'

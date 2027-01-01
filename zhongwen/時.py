@@ -582,7 +582,8 @@ def 取相對日期(文, 傳回日期起迄位置=False):
     match = re.search(r'(?<!\.)\b\d+\b(?!\.)', 文)
     if match:
         day = int(match.group())
-        return _format_return(base_date.replace(day=day), match)
+        if 1 <= day and day <= 30:
+            return _format_return(base_date.replace(day=day), match)
 
     # --- 3. 匹配特定中文關鍵字 (昨、昨日、前、前日、今、今日) ---
     match = re.search(r'(前日|昨日|今日|前|昨|今)', 文)
